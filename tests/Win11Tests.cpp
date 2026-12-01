@@ -25,9 +25,10 @@ namespace
     {
         const auto accent = ColorToHsv(RGB(230, 30, 30));
         BitmapPixels pixels{212, 120, 0, 255, 20, 20, 200, 255, 125, 125, 125, 255, 212, 120, 0, 0};
-        TintBitmapPixels(pixels, accent, PixelTint::ThemeAccent);
+        const auto tintResult = TintBitmapPixels(pixels, accent, PixelTint::ThemeAccent);
         Check(pixels == BitmapPixels{28, 28, 212, 255, 20, 20, 200, 255, 125, 125, 125, 255, 212, 120, 0, 0},
             "classic tint changes blue pixels and preserves red, neutral, and transparent pixels");
+        Check(tintResult == TintResult::Changed, "diagnostics recognizes changed pixels");
 
         BitmapPixels gray{212, 120, 0, 255};
         TintBitmapPixels(gray, ColorToHsv(RGB(128, 128, 128)), PixelTint::ThemeAccent);
@@ -39,8 +40,16 @@ namespace
             "progress tint preserves error and paused colors");
         const BitmapPixels normalFill{15, 123, 15, 255};
         auto warningAccent = normalFill;
-        TintBitmapPixels(warningAccent, ColorToHsv(RGB(255, 0, 0)), PixelTint::ProgressAccent);
+        const auto progressResult = TintBitmapPixels(warningAccent, ColorToHsv(RGB(255, 0, 0)), PixelTint::ProgressAccent);
         Check(warningAccent == normalFill, "normal progress keeps its original color when the accent resembles a warning");
+        Check(progressResult == TintResult::WarningAccent, "diagnostics explains why warning-like progress tint was skipped");
+
+        BitmapPixels neutral{100, 100, 100, 255};
+        Check(TintBitmapPixels(neutral, accent, PixelTint::ThemeAccent) == TintResult::NoAccentPixels,
+            "diagnostics distinguishes neutral pixels from an already matching accent");
+        BitmapPixels exactBlue{255, 0, 0, 255};
+        Check(TintBitmapPixels(exactBlue, ColorToHsv(RGB(0, 0, 255)), PixelTint::ThemeAccent) == TintResult::AlreadyMatching,
+            "diagnostics recognizes an already applied color");
 
         Check(!PreservesContrast(RGB(255, 255, 0), RGB(0, 80, 180), RGB(255, 255, 255)),
             "a bright selection tint cannot wash out white text");

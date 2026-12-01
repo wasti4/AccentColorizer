@@ -6,9 +6,11 @@ This fork applies the system accent to classic Win32 controls in the current ses
 
 - Open `AccentColorizer-Win11-x64.exe` to follow the Windows accent. Find its icon in the notification area, including the overflow menu.
 - Right-click the icon and choose **Restore colors and exit** to undo the running instance's changes.
+- The tray menu shows the last result. **Pause and restore colors** keeps the app open with its changes restored. Use **Resume colorization** to apply the current accent again.
+- Toggle **Color classic progress bars** in the tray to change progress coloring for this run.
 - `--apply-once` applies the current accent once. The process waits in the tray so the original colors can still be restored.
 - `--restore` sends the same restore-and-exit command to a running instance.
-- `--check` lists available and tintable theme resources without applying color.
+- `--check` shows the Windows build, available and tintable resources, and why resources were skipped. It runs without applying color.
 - `--progress` enables tinting for classic Win32 normal and partial progress fills. The existing per-user `ColorizeProgressBar` setting also enables it. Error and pause resources keep their warning colors. Progress keeps its original color when the selected accent resembles a warning.
 
 The target is Windows 11 x64. Theme resource discovery was checked on Windows 11 25H2 (26200.9974). Coverage depends on which resources an application uses. This fork covers classic Win32 controls, including dark checkbox and radio button resources. Newer Explorer disk indicators and [E11 SVG glyphs](https://github.com/krlvm/AccentColorizer-E11) are outside that coverage.

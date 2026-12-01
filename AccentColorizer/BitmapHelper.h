@@ -7,9 +7,10 @@
 
 using BitmapPixels = std::vector<BYTE>;
 enum class PixelTint { ThemeAccent, ProgressAccent };
+enum class TintResult { Changed, AlreadyMatching, NoAccentPixels, WarningAccent };
 
 bool ReadBitmapPixels(HBITMAP bitmap, BitmapPixels& pixels);
-void TintBitmapPixels(BitmapPixels& pixels, const hsv_t& accent, PixelTint tint);
+TintResult TintBitmapPixels(BitmapPixels& pixels, const hsv_t& accent, PixelTint tint);
 
 class BitmapEdits
 {

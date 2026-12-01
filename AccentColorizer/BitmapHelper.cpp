@@ -50,12 +50,14 @@ bool ReadBitmapPixels(HBITMAP bitmap, BitmapPixels& pixels)
     return ReadPixels(bitmap, pixels) == BitmapRead::Ready;
 }
 
-void TintBitmapPixels(BitmapPixels& pixels, const hsv_t& accent, PixelTint tint)
+TintResult TintBitmapPixels(BitmapPixels& pixels, const hsv_t& accent, PixelTint tint)
 {
     // Keep normal progress distinct from the red error and amber pause states.
     if (tint == PixelTint::ProgressAccent && accent.s >= 0.25 && (accent.h <= 65 || accent.h >= 345))
-        return;
+        return TintResult::WarningAccent;
 
+    bool eligible = false;
+    bool changed = false;
     for (size_t i = 0; i + 3 < pixels.size(); i += 4)
     {
         if (pixels[i + 3] == 0)
@@ -64,11 +66,22 @@ void TintBitmapPixels(BitmapPixels& pixels, const hsv_t& accent, PixelTint tint)
         if (!ShouldTint(source, tint))
             continue;
 
+        eligible = true;
         const auto color = ApplyAccent(source, accent);
-        pixels[i] = ToColorByte(color.b);
-        pixels[i + 1] = ToColorByte(color.g);
-        pixels[i + 2] = ToColorByte(color.r);
+        const auto b = ToColorByte(color.b);
+        const auto g = ToColorByte(color.g);
+        const auto r = ToColorByte(color.r);
+        if (pixels[i] != b || pixels[i + 1] != g || pixels[i + 2] != r)
+        {
+            changed = true;
+            pixels[i] = b;
+            pixels[i + 1] = g;
+            pixels[i + 2] = r;
+        }
     }
+    if (changed)
+        return TintResult::Changed;
+    return eligible ? TintResult::AlreadyMatching : TintResult::NoAccentPixels;
 }
 
 bool BitmapEdits::Apply(HBITMAP bitmap, const hsv_t& accent, PixelTint tint)
