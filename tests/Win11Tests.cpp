@@ -38,6 +38,13 @@ namespace
         TintBitmapPixels(progress, ColorToHsv(RGB(10, 10, 200)), PixelTint::ProgressAccent);
         Check(progress == BitmapPixels{123, 20, 20, 255, 28, 43, 196, 255, 0, 93, 157, 255},
             "progress tint preserves error and paused colors");
+        BitmapPixels darkProgress{255, 205, 96, 255, 95, 203, 108, 255, 164, 153, 255, 255, 0, 225, 252, 255};
+        Check(TintBitmapPixels(darkProgress, ColorToHsv(RGB(138, 43, 226)), PixelTint::ProgressAccent) == TintResult::Changed &&
+            darkProgress[2] > darkProgress[1] && darkProgress[3] == 255 &&
+            darkProgress[4] > darkProgress[5] && darkProgress[7] == 255 &&
+            darkProgress[8] == 164 && darkProgress[9] == 153 && darkProgress[10] == 255 && darkProgress[11] == 255 &&
+            darkProgress[12] == 0 && darkProgress[13] == 225 && darkProgress[14] == 252 && darkProgress[15] == 255,
+            "dark progress fills tint blue and green states while preserving dark error and paused colors");
         const BitmapPixels normalFill{15, 123, 15, 255};
         auto warningAccent = normalFill;
         const auto progressResult = TintBitmapPixels(warningAccent, ColorToHsv(RGB(255, 0, 0)), PixelTint::ProgressAccent);

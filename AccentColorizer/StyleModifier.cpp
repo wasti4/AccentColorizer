@@ -61,28 +61,50 @@ namespace
 
     void FindProgressBitmaps(StyleBitmaps& bitmaps)
     {
-        const auto theme = OpenStyleTheme(bitmaps, VSCLASS_PROGRESS);
-        std::unordered_set<HBITMAP> warnings;
+        constexpr std::array classes{
+            VSCLASS_PROGRESS,
+            L"DarkMode_CopyEngine::Progress",
+            L"DarkMode_DarkTheme::Progress",
+        };
         constexpr std::array parts{PP_FILL, PP_FILLVERT};
-        for (int part : parts)
+        std::unordered_set<HBITMAP> warnings;
+        std::unordered_set<HBITMAP> candidates;
+
+        for (LPCWSTR name : classes)
         {
-            for (int state : { PBFS_ERROR, PBFS_PAUSED })
+            const auto theme = OpenStyleTheme(bitmaps, name);
+            if (!theme)
+                continue;
+
+            bool warningsVerified = true;
+            for (int part : parts)
             {
-                const auto bitmap = FindBitmap(theme, part, state, 0);
-                if (!bitmap)
-                    return;
-                warnings.insert(bitmap);
+                for (int state : { PBFS_ERROR, PBFS_PAUSED })
+                {
+                    const auto bitmap = FindBitmap(theme, part, state, 0);
+                    if (!bitmap)
+                        warningsVerified = false;
+                    else
+                        warnings.insert(bitmap);
+                }
+            }
+            if (!warningsVerified)
+                continue;
+
+            for (int part : parts)
+            {
+                for (int state : { PBFS_NORMAL, PBFS_PARTIAL })
+                {
+                    if (const auto bitmap = FindBitmap(theme, part, state, 0))
+                        candidates.insert(bitmap);
+                }
             }
         }
 
-        for (int part : parts)
+        for (const auto bitmap : candidates)
         {
-            for (int state : { PBFS_NORMAL, PBFS_PARTIAL })
-            {
-                const auto bitmap = FindBitmap(theme, part, state, 0);
-                if (bitmap && warnings.count(bitmap) == 0)
-                    bitmaps.progress.insert(bitmap);
-            }
+            if (warnings.count(bitmap) == 0)
+                bitmaps.progress.insert(bitmap);
         }
     }
 }
