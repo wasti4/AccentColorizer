@@ -102,6 +102,42 @@ namespace
     {
         return ((std::max)(a, b) + 0.05) / ((std::min)(a, b) + 0.05);
     }
+
+    COLORREF BlendAccent(COLORREF accent, BYTE endpoint, int amount)
+    {
+        const auto blend = [=](BYTE value)
+        {
+            return (value * (255 - amount) + endpoint * amount + 127) / 255;
+        };
+        return RGB(blend(GetRValue(accent)), blend(GetGValue(accent)), blend(GetBValue(accent)));
+    }
+
+    hsv_t FitAccentToSurface(COLORREF accent, COLORREF surface, BYTE endpoint)
+    {
+        const double background = Luminance(surface);
+        if (Contrast(Luminance(accent), background) >= 3.0)
+            return ColorToHsv(accent);
+
+        int low = 1;
+        int high = 255;
+        while (low < high)
+        {
+            const int middle = (low + high) / 2;
+            if (Contrast(Luminance(BlendAccent(accent, endpoint, middle)), background) >= 3.0)
+                high = middle;
+            else
+                low = middle + 1;
+        }
+        return ColorToHsv(BlendAccent(accent, endpoint, low));
+    }
+}
+
+AccentPalettes BuildAccentPalettes(COLORREF accent)
+{
+    auto light = FitAccentToSurface(accent, RGB(255, 255, 255), 0);
+    // Keep some tonal range in the light atlas even for a black accent.
+    light.v = (std::max)(light.v, 32.0);
+    return {light, FitAccentToSurface(accent, RGB(32, 32, 32), 255)};
 }
 
 bool PreservesContrast(COLORREF candidate, COLORREF original, COLORREF pairedColor)

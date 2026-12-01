@@ -61,23 +61,24 @@ namespace
             if (!ReadAccentColor(accent))
                 return false;
             const auto palette = ColorToHsv(accent);
+            const auto styles = BuildAccentPalettes(accent);
             const auto targets = FindStyleBitmaps(menus, progress);
 
             std::unordered_set<HBITMAP> available;
             available.reserve(targets.classic.size() + targets.dark.size() + targets.progress.size());
             const auto before = bitmaps.WriteCount();
             bool success = true;
-            const auto apply = [&](const auto& group, PixelTint tint)
+            const auto apply = [&](const auto& group, const hsv_t& color, PixelTint tint)
             {
                 for (const auto bitmap : group)
                 {
-                    if (available.insert(bitmap).second && !bitmaps.Apply(bitmap, palette, tint))
+                    if (available.insert(bitmap).second && !bitmaps.Apply(bitmap, color, tint))
                         success = false;
                 }
             };
-            apply(targets.progress, PixelTint::ProgressAccent);
-            apply(targets.classic, PixelTint::ThemeAccent);
-            apply(targets.dark, PixelTint::ThemeAccent);
+            apply(targets.progress, palette, PixelTint::ProgressAccent);
+            apply(targets.classic, styles.light, PixelTint::ThemeAccent);
+            apply(targets.dark, styles.dark, PixelTint::DarkThemeAccent);
             bitmaps.DiscardExpired(available);
 
             bool notified = false;
@@ -369,9 +370,10 @@ namespace
             return 1;
         }
         const auto palette = ColorToHsv(accent);
+        const auto styles = BuildAccentPalettes(accent);
         const auto targets = FindStyleBitmaps(IsMenuColorizationEnabled(), true);
-        const auto classic = ReportBitmaps("Classic Win32", targets.classic, palette, PixelTint::ThemeAccent);
-        const auto dark = ReportBitmaps("Dark Win32", targets.dark, palette, PixelTint::ThemeAccent);
+        const auto classic = ReportBitmaps("Classic Win32", targets.classic, styles.light, PixelTint::ThemeAccent);
+        const auto dark = ReportBitmaps("Dark Win32", targets.dark, styles.dark, PixelTint::DarkThemeAccent);
         ReportBitmaps("Classic progress (opt-in)", targets.progress, palette, PixelTint::ProgressAccent);
         return classic || dark ? 0 : 1;
     }

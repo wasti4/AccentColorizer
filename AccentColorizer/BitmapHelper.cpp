@@ -1,5 +1,6 @@
 #include "BitmapHelper.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace
@@ -16,6 +17,26 @@ namespace
         const bool isBlue = source.h >= 175 && source.h <= 255;
         const bool isGreen = source.h >= 85 && source.h <= 165;
         return source.s > 0 && (isBlue || (tint == PixelTint::ProgressAccent && isGreen));
+    }
+
+    rgb_t TintPixel(hsv_t source, const hsv_t& accent, PixelTint tint, BYTE alpha)
+    {
+        if (tint == PixelTint::ProgressAccent)
+            return ApplyAccent(source, accent);
+
+        // The stock Windows 11 fills are #0078D4 in light mode and #60CDFF in dark mode.
+        const bool dark = tint == PixelTint::DarkThemeAccent;
+        const double baseValue = dark ? 255.0 : 212.0;
+        const double baseSaturation = dark ? (255.0 - 96.0) / 255.0 : 1.0;
+        const double opacity = source.v <= alpha ? alpha / 255.0 : 1.0;
+        const double value = (std::min)(source.v / opacity, 255.0);
+        const double mapped = value <= baseValue ? value * accent.v / baseValue
+            : accent.v + (value - baseValue) * (255.0 - accent.v) / (255.0 - baseValue);
+
+        source.h = accent.h;
+        source.s = (std::min)(source.s / baseSaturation * accent.s, 1.0);
+        source.v = mapped * opacity;
+        return hsv2rgb(source);
     }
 
     enum class BitmapRead { Missing, Unreadable, Ready };
@@ -67,7 +88,7 @@ TintResult TintBitmapPixels(BitmapPixels& pixels, const hsv_t& accent, PixelTint
             continue;
 
         eligible = true;
-        const auto color = ApplyAccent(source, accent);
+        const auto color = TintPixel(source, accent, tint, pixels[i + 3]);
         const auto b = ToColorByte(color.b);
         const auto g = ToColorByte(color.g);
         const auto r = ToColorByte(color.r);

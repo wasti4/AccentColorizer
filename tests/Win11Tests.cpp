@@ -26,13 +26,13 @@ namespace
         const auto accent = ColorToHsv(RGB(230, 30, 30));
         BitmapPixels pixels{212, 120, 0, 255, 20, 20, 200, 255, 125, 125, 125, 255, 212, 120, 0, 0};
         const auto tintResult = TintBitmapPixels(pixels, accent, PixelTint::ThemeAccent);
-        Check(pixels == BitmapPixels{28, 28, 212, 255, 20, 20, 200, 255, 125, 125, 125, 255, 212, 120, 0, 0},
+        Check(pixels == BitmapPixels{30, 30, 230, 255, 20, 20, 200, 255, 125, 125, 125, 255, 212, 120, 0, 0},
             "classic tint changes blue pixels and preserves red, neutral, and transparent pixels");
         Check(tintResult == TintResult::Changed, "diagnostics recognizes changed pixels");
 
         BitmapPixels gray{212, 120, 0, 255};
         TintBitmapPixels(gray, ColorToHsv(RGB(128, 128, 128)), PixelTint::ThemeAccent);
-        Check(gray == BitmapPixels{212, 212, 212, 255}, "a gray accent produces gray instead of red");
+        Check(gray == BitmapPixels{128, 128, 128, 255}, "a gray accent uses its requested brightness without turning red");
 
         BitmapPixels progress{15, 123, 15, 255, 28, 43, 196, 255, 0, 93, 157, 255};
         TintBitmapPixels(progress, ColorToHsv(RGB(10, 10, 200)), PixelTint::ProgressAccent);
@@ -53,6 +53,21 @@ namespace
 
         Check(!PreservesContrast(RGB(255, 255, 0), RGB(0, 80, 180), RGB(255, 255, 255)),
             "a bright selection tint cannot wash out white text");
+
+        const auto darkBlue = BuildAccentPalettes(RGB(12, 24, 48));
+        BitmapPixels lightSample{212, 120, 0, 255};
+        BitmapPixels darkSample{255, 205, 96, 255};
+        TintBitmapPixels(lightSample, darkBlue.light, PixelTint::ThemeAccent);
+        TintBitmapPixels(darkSample, darkBlue.dark, PixelTint::DarkThemeAccent);
+        Check(lightSample == BitmapPixels{48, 24, 12, 255}, "light controls honor a dark accent's brightness");
+        Check(darkSample[0] >= 96 && darkSample[1] >= 70 && darkSample[3] == 255,
+            "dark controls lift a dark accent enough to remain visible");
+        const auto yellow = BuildAccentPalettes(RGB(255, 242, 0));
+        Check(yellow.light.v < 185 && yellow.dark.v == 255,
+            "yellow is dimmed against a light surface and kept bright against a dark surface");
+        BitmapPixels fringe{80, 45, 0, 96};
+        TintBitmapPixels(fringe, ColorToHsv(RGB(255, 0, 0)), PixelTint::ThemeAccent);
+        Check(fringe == BitmapPixels{0, 0, 96, 96}, "brighter accents preserve premultiplied edges and alpha");
     }
 
     void TestBitmapEdits()
@@ -68,15 +83,15 @@ namespace
         BitmapPixels actual;
         Check(edits.Apply(bitmap.get(), red, PixelTint::ThemeAccent) &&
             ReadBitmapPixels(bitmap.get(), actual) &&
-            actual == BitmapPixels{0, 0, 212, 255, 20, 20, 200, 255},
+            actual == BitmapPixels{0, 0, 255, 255, 20, 20, 200, 255},
             "applying an accent writes the expected pixels to a private bitmap");
         Check(edits.Apply(bitmap.get(), gray, PixelTint::ThemeAccent) &&
             ReadBitmapPixels(bitmap.get(), actual) &&
-            actual == BitmapPixels{212, 212, 212, 255, 20, 20, 200, 255},
+            actual == BitmapPixels{150, 150, 150, 255, 20, 20, 200, 255},
             "reapplying uses the original blue pixels even after a red accent");
         edits.DiscardExpired({});
         Check(!edits.RestoreAll({}) && ReadBitmapPixels(bitmap.get(), actual) &&
-            actual == BitmapPixels{212, 212, 212, 255, 20, 20, 200, 255},
+            actual == BitmapPixels{150, 150, 150, 255, 20, 20, 200, 255},
             "restore leaves a tracked bitmap alone while the current theme cannot verify it");
         Check(edits.RestoreAll({bitmap.get()}) && ReadBitmapPixels(bitmap.get(), actual) && actual == original,
             "restore retries successfully once a tracked bitmap is verified");

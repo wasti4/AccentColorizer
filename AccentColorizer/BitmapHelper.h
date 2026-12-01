@@ -6,7 +6,7 @@
 #include <vector>
 
 using BitmapPixels = std::vector<BYTE>;
-enum class PixelTint { ThemeAccent, ProgressAccent };
+enum class PixelTint { ThemeAccent, DarkThemeAccent, ProgressAccent };
 enum class TintResult { Changed, AlreadyMatching, NoAccentPixels, WarningAccent };
 
 bool ReadBitmapPixels(HBITMAP bitmap, BitmapPixels& pixels);
