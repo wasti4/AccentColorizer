@@ -1,28 +1,13 @@
 #include "AccentColorHelper.h"
 #include "ColorHelper.h"
 
-COLORREF g_dwAccent;
-int g_hsvAccentH;
-
-bool UpdateAccentColor()
+bool ReadAccentColor(COLORREF& accent)
 {
-	COLORREF dwAccentRGB;
-	BOOL bIsColorOpaque;
+    DWORD argb = 0;
+    BOOL opaque = FALSE;
+    if (FAILED(DwmGetColorizationColor(&argb, &opaque)))
+        return false;
 
-	DwmGetColorizationColor(&dwAccentRGB, &bIsColorOpaque);
-
-	DWORD dwAccent = rgb2bgr(dwAccentRGB);
-
-	if (g_dwAccent == dwAccent)
-	{
-		return false;
-	}
-
-	g_dwAccent = dwAccent;
-	g_hsvAccentH = rgb2hsv({
-		(double) GetRValue(dwAccent) / 255,
-		(double) GetGValue(dwAccent) / 255,
-		(double) GetBValue(dwAccent) / 255 }).h;
-
-	return true;
+    accent = rgb2bgr(argb) & 0x00ffffff;
+    return true;
 }

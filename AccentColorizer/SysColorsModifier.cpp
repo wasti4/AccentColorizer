@@ -1,41 +1,74 @@
 #include "SysColorsModifier.h"
-#include "ColorHelper.h"
-#include "AccentColorHelper.h"
 
-constexpr int aSysElements[] = {
-	COLOR_ACTIVECAPTION,
-	COLOR_GRADIENTACTIVECAPTION,
-	COLOR_HIGHLIGHT,
-	COLOR_HOTLIGHT,
-	COLOR_MENUHILIGHT
-};
-constexpr size_t nSysElements = sizeof(aSysElements) / sizeof(*aSysElements);
-
-void ModifySysColors()
+namespace
 {
-	DWORD aNewColors[nSysElements];
+    constexpr std::array elements{
+        COLOR_ACTIVECAPTION, COLOR_GRADIENTACTIVECAPTION, COLOR_HIGHLIGHT, COLOR_HOTLIGHT, COLOR_MENUHILIGHT
+    };
+    constexpr std::array pairedElements{
+        COLOR_CAPTIONTEXT, COLOR_CAPTIONTEXT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_HIGHLIGHTTEXT
+    };
+}
 
-	COLORREF dwCurrentColor;
-	rgb_t rgbVal;
-	hsv_t hsvVal;
+bool SystemColorEdits::Apply(const hsv_t& accent, bool* notified)
+{
+    if (notified)
+        *notified = false;
+    auto next = edits_;
+    std::array<INT, elements.size()> changedElements{};
+    std::array<COLORREF, elements.size()> changedColors{};
+    int count = 0;
 
-	for (int i = 0; i < nSysElements; i++)
-	{
-		dwCurrentColor = GetSysColor(aSysElements[i]);
+    for (size_t i = 0; i < elements.size(); ++i)
+    {
+        const COLORREF current = read_(elements[i]);
+        const auto& edit = edits_[i];
+        const COLORREF original = edit && current == edit->applied ? edit->original : current;
+        const COLORREF candidate = TintSystemColor(original, accent);
+        const COLORREF replacement = PreservesContrast(candidate, original, read_(pairedElements[i]))
+            ? candidate : original;
 
-		rgbVal = {
-			(double)GetRValue(dwCurrentColor),
-			(double)GetGValue(dwCurrentColor),
-			(double)GetBValue(dwCurrentColor)
-		};
-		hsvVal = rgb2hsv(rgbVal);
+        if (replacement != current)
+        {
+            changedElements[count] = elements[i];
+            changedColors[count++] = replacement;
+        }
+        if (replacement == original)
+            next[i].reset();
+        else
+            next[i] = ColorEdit{original, replacement};
+    }
 
-		hsvVal.h = g_hsvAccentH;
+    if (count && !write_(count, changedElements.data(), changedColors.data()))
+        return false;
+    if (notified)
+        *notified = count != 0;
+    edits_ = next;
+    return true;
+}
 
-		rgbVal = hsv2rgb(hsvVal);
+bool SystemColorEdits::Restore(bool* notified)
+{
+    if (notified)
+        *notified = false;
+    std::array<INT, elements.size()> changedElements{};
+    std::array<COLORREF, elements.size()> changedColors{};
+    int count = 0;
 
-		aNewColors[i] = RGB(rgbVal.r, rgbVal.g, rgbVal.b);
-	}
+    for (size_t i = 0; i < elements.size(); ++i)
+    {
+        const auto& edit = edits_[i];
+        if (edit && read_(elements[i]) == edit->applied)
+        {
+            changedElements[count] = elements[i];
+            changedColors[count++] = edit->original;
+        }
+    }
 
-	SetSysColors(nSysElements, aSysElements, aNewColors);
+    if (count && !write_(count, changedElements.data(), changedColors.data()))
+        return false;
+    if (notified)
+        *notified = count != 0;
+    edits_ = {};
+    return true;
 }

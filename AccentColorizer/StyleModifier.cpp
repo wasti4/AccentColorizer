@@ -1,53 +1,101 @@
 #include "StyleModifier.h"
-#include "BitmapHelper.h"
-#include "ColorHelper.h"
-#include "AccentColorHelper.h"
-#include "SystemHelper.h"
 
-bool g_bColorizeMenus;
-bool g_bColorizeProgressBar;
+#include <array>
+#include <memory>
 
-HTHEME hTheme = nullptr;
-
-void StandardBitmapPixelHandler(int& r, int& g, int& b, int& a)
+namespace
 {
-	rgb_t rgbVal = { r, g, b };
-	hsv_t hsvVal = rgb2hsv(rgbVal);
+    using ThemeHandle = std::unique_ptr<void, decltype(&CloseThemeData)>;
 
-	hsvVal.h = g_hsvAccentH;
+    HBITMAP FindBitmap(HTHEME theme, int part, int state, int property)
+    {
+        HBITMAP bitmap = nullptr;
+        if (!theme || FAILED(GetThemeBitmap(theme, part, state, property, GBF_DIRECT, &bitmap)))
+            return nullptr;
+        return bitmap;
+    }
 
-	rgbVal = hsv2rgb(hsvVal);
+    void FindDarkBitmaps(std::unordered_set<HBITMAP>& bitmaps)
+    {
+        struct Rule
+        {
+            LPCWSTR name;
+            int firstPart;
+            int lastPart;
+            int lastState;
+        };
+        constexpr Rule rules[] = {
+            { L"DarkMode_Explorer::Button", BP_PUSHBUTTON, BP_CHECKBOX, 12 },
+            { L"DarkMode_Explorer::ListView", LVP_LISTITEM, LVP_COLLAPSEBUTTON, 6 },
+            { L"DarkMode_ItemsView::ListView", LVP_LISTITEM, LVP_COLLAPSEBUTTON, 6 },
+            { L"DarkMode_Explorer::TreeView", TVP_TREEITEM, TVP_HOTGLYPH, 6 },
+            { L"DarkMode_ItemsView::Header", HP_HEADERITEM, HP_HEADERITEM, 3 },
+            { L"DarkMode_CFD::Edit", EP_EDITBORDER_NOSCROLL, EP_EDITBORDER_HVSCROLL, 4 },
+            { L"DarkMode_CFD::ComboBox", CP_DROPDOWNBUTTON, CP_DROPDOWNBUTTONLEFT, 4 },
+        };
 
-	r = rgbVal.r;
-	g = rgbVal.g;
-	b = rgbVal.b;
+        for (const auto& rule : rules)
+        {
+            const ThemeHandle theme(OpenThemeData(nullptr, rule.name), CloseThemeData);
+            if (!theme)
+                continue;
+            for (int part = rule.firstPart; part <= rule.lastPart; ++part)
+            {
+                for (int state = 0; state <= rule.lastState; ++state)
+                {
+                    for (int property : { 0, TMT_DIBDATA, TMT_GLYPHDIBDATA })
+                    {
+                        if (const auto bitmap = FindBitmap(theme.get(), part, state, property))
+                            bitmaps.insert(bitmap);
+                    }
+                }
+            }
+        }
+    }
+
+    void FindProgressBitmaps(std::unordered_set<HBITMAP>& bitmaps)
+    {
+        const ThemeHandle theme(OpenThemeData(nullptr, VSCLASS_PROGRESS), CloseThemeData);
+        std::unordered_set<HBITMAP> warnings;
+        constexpr std::array parts{PP_FILL, PP_FILLVERT};
+        for (int part : parts)
+        {
+            for (int state : { PBFS_ERROR, PBFS_PAUSED })
+            {
+                const auto bitmap = FindBitmap(theme.get(), part, state, 0);
+                if (!bitmap)
+                    return;
+                warnings.insert(bitmap);
+            }
+        }
+
+        for (int part : parts)
+        {
+            for (int state : { PBFS_NORMAL, PBFS_PARTIAL })
+            {
+                const auto bitmap = FindBitmap(theme.get(), part, state, 0);
+                if (bitmap && warnings.count(bitmap) == 0)
+                    bitmaps.insert(bitmap);
+            }
+        }
+    }
 }
 
-void SetCurrentTheme(LPCWSTR pszClassList)
+StyleBitmaps FindStyleBitmaps(bool includeMenus, bool includeProgress)
 {
-	if (hTheme)
+	StyleBitmaps result;
+	ThemeHandle theme(nullptr, CloseThemeData);
+	const auto SetCurrentTheme = [&](LPCWSTR name)
 	{
-		CloseThemeData(hTheme);
-	}
+		theme.reset();
+		theme.reset(OpenThemeData(nullptr, name));
+	};
+	const auto ModifyStyle = [&](int part, int state, int property)
+	{
+		if (const auto bitmap = FindBitmap(theme.get(), part, state, property))
+			result.classic.insert(bitmap);
+	};
 
-	hTheme = OpenThemeData(NULL, pszClassList);
-}
-
-bool ModifyStyle(int iPartId, int iStateId, int iPropId)
-{
-	HBITMAP hBitmap;
-	GetThemeBitmap(hTheme, iPartId, iStateId, iPropId, GBF_DIRECT, &hBitmap);
-	return IterateBitmap(hBitmap, StandardBitmapPixelHandler);
-}
-
-///
-/// At first glance, such refactoring looks useless,
-/// premature and counterproductive, but
-/// it speeded up the colorization four times,
-/// i.e. tenths of a second
-///
-void ModifyStyles()
-{
 	int i, j, k;
 	//
 
@@ -96,7 +144,6 @@ void ModifyStyles()
 	{
 		for (j = 1; j <= 7; j++)
 		{
-			ModifyStyle(i, 0, j);
 			ModifyStyle(i, 0, j);
 		}
 	}
@@ -405,7 +452,6 @@ void ModifyStyles()
 	ModifyStyle(6, 0, TMT_DIBDATA);
 	for (i = 4; i <= 6; i++) {
 		ModifyStyle(i, 1, TMT_DIBDATA);
-		ModifyStyle(i, 1, TMT_DIBDATA);
 	}
 
 
@@ -508,13 +554,13 @@ void ModifyStyles()
 
 	SetCurrentTheme(L"TaskbandExtendedUI");	// Taskbar Thumbnail Media Controls
 	//
-	for (i = (g_winver >= WIN_10 ? 6 : 8); i <= (g_winver >= WIN_10 ? 9 : 11); i++)
+	for (i = 6; i <= 9; i++)
 	{
 		ModifyStyle(i, 0, TMT_DIBDATA);
 		ModifyStyle(i, 1, TMT_DIBDATA);
 	}
 
-	if (g_bColorizeMenus)
+	if (includeMenus)
 	{
 		SetCurrentTheme(L"Menu");
 		//
@@ -532,30 +578,6 @@ void ModifyStyles()
 				ModifyStyle(11, j, k);
 			}
 		}
-	}
-
-	if (g_bColorizeProgressBar)
-	{
-		SetCurrentTheme(L"Progress");
-		//
-		ModifyStyle(5, 4, TMT_DIBDATA);
-		for (i = 3; i <= 10; i++)
-		{
-			ModifyStyle(i, 1, TMT_DIBDATA);
-		}
-
-
-		SetCurrentTheme(L"Indeterminate::Progress");
-		//
-		for (i = 3; i <= 10; i++)
-		{
-			ModifyStyle(i, 1, TMT_DIBDATA);
-		}
-
-
-		SetCurrentTheme(L"AB::AddressBand");
-		//
-		ModifyStyle(1, 1, TMT_DIBDATA);
 	}
 
 	/** Tweaks for legacy components **/
@@ -592,98 +614,9 @@ void ModifyStyles()
 		ModifyStyle(i, 0, TMT_DIBDATA);
 	}
 	/////////////////////////////////////////////////////
-
-	if (g_winver < WIN_8)
-	{
-		SetCurrentTheme(L"TaskDialog");
-		//
-		for (i = 1; i <= 8; i++)
-		{
-			ModifyStyle(13, i, TMT_DIBDATA);
-		}
-
-
-		/////////////////////////////////////////////////////
-		SetCurrentTheme(L"Header");
-		//
-		for (i = 1; i <= 7; i++)
-		{
-			for (j = 1; j <= 12; j++)
-			{
-				for (k = 1; k <= 7; k++)
-				{
-					ModifyStyle(i, j, k);
-				}
-			}
-		}
-
-
-		SetCurrentTheme(L"ItemsView::Header");
-		//
-		for (i = 1; i <= 7; i++)
-		{
-			for (j = 1; j <= 12; j++)
-			{
-				for (k = 1; k <= 7; k++)
-				{
-					ModifyStyle(i, j, k);
-				}
-			}
-		}
-		/////////////////////////////////////////////////////
-
-
-		SetCurrentTheme(L"ScrollBar");
-		//
-		for (i = 1; i <= 10; i++)
-		{
-			for (k = 1; k <= 4; k++)
-			{
-				ModifyStyle(i, 0, k);
-			}
-		}
-
-		//
-		// Aero Basic
-		//
-
-
-		SetCurrentTheme(L"TaskBar2::TaskBar");
-		//
-		for (i = 1; i <= 8; i++)
-		{
-			ModifyStyle(i, 0, 0);
-		}
-
-
-		SetCurrentTheme(L"AltTab");
-		//
-		for (i = 1; i <= 11; i++)
-		{
-			ModifyStyle(i, 0, TMT_DIBDATA);
-		}
-
-
-		SetCurrentTheme(L"BasicMenuMode::TaskbandExtendedUI");
-		//
-		ModifyStyle(1, 0, 0);
-
-
-		SetCurrentTheme(L"Window");
-		//
-		for (i = 1; i <= 13; i++)
-		{
-			ModifyStyle(i, 0, 0);
-		}
-		ModifyStyle(15, 4, 0);
-		ModifyStyle(17, 4, 0);
-		ModifyStyle(18, 4, 0);
-		ModifyStyle(19, 4, 0);
-		ModifyStyle(21, 4, 0);
-		ModifyStyle(23, 4, 0);
-	}
-
-	//
-	CloseThemeData(hTheme);
-	hTheme = nullptr;
+	theme.reset();
+	FindDarkBitmaps(result.dark);
+	if (includeProgress)
+		FindProgressBitmaps(result.progress);
+	return result;
 }

@@ -1,5 +1,8 @@
 #include "ColorHelper.h"
 
+#include <algorithm>
+#include <cmath>
+
 DWORD rgb2bgr(COLORREF color)
 {
 	return (color & 0xFF000000) | ((color & 0xFF0000) >> 16) | (color & 0x00FF00) | ((color & 0x0000FF) << 16);
@@ -10,7 +13,7 @@ DWORD rgb2bgr(COLORREF color)
 
 hsv_t rgb2hsv(rgb_t in)
 {
-	hsv_t       out;
+	hsv_t       out{};
 	double      min, max, delta;
 
 	min = in.r < in.g ? in.r : in.g;
@@ -51,6 +54,61 @@ hsv_t rgb2hsv(rgb_t in)
 		out.h += 360.0;
 
 	return out;
+}
+
+hsv_t ColorToHsv(COLORREF color)
+{
+    return rgb2hsv({
+        static_cast<double>(GetRValue(color)),
+        static_cast<double>(GetGValue(color)),
+        static_cast<double>(GetBValue(color))
+    });
+}
+
+rgb_t ApplyAccent(hsv_t source, const hsv_t& accent)
+{
+    source.h = accent.h;
+    source.s *= accent.s;
+    return hsv2rgb(source);
+}
+
+BYTE ToColorByte(double value)
+{
+    return static_cast<BYTE>(std::lround(std::clamp(value, 0.0, 255.0)));
+}
+
+COLORREF TintSystemColor(COLORREF color, const hsv_t& accent)
+{
+    const auto result = ApplyAccent(ColorToHsv(color), accent);
+    return RGB(ToColorByte(result.r), ToColorByte(result.g), ToColorByte(result.b));
+}
+
+namespace
+{
+    double LinearChannel(BYTE channel)
+    {
+        const double normalized = channel / 255.0;
+        return normalized <= 0.04045 ? normalized / 12.92 : std::pow((normalized + 0.055) / 1.055, 2.4);
+    }
+
+    double Luminance(COLORREF color)
+    {
+        return 0.2126 * LinearChannel(GetRValue(color)) +
+            0.7152 * LinearChannel(GetGValue(color)) +
+            0.0722 * LinearChannel(GetBValue(color));
+    }
+
+    double Contrast(double a, double b)
+    {
+        return ((std::max)(a, b) + 0.05) / ((std::min)(a, b) + 0.05);
+    }
+}
+
+bool PreservesContrast(COLORREF candidate, COLORREF original, COLORREF pairedColor)
+{
+    const double pairedLuminance = Luminance(pairedColor);
+    const double minimum = (std::min)(4.5, Contrast(Luminance(original), pairedLuminance));
+    return Contrast(Luminance(candidate), pairedLuminance) >= minimum;
 }
 
 rgb_t hsv2rgb(hsv_t in)

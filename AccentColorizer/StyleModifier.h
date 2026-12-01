@@ -1,7 +1,13 @@
 #pragma once
 #include "framework.h"
 
-extern bool g_bColorizeMenus;
-extern bool g_bColorizeProgressBar;
+#include <unordered_set>
 
-void ModifyStyles();
+struct StyleBitmaps
+{
+    std::unordered_set<HBITMAP> classic;
+    std::unordered_set<HBITMAP> dark;
+    std::unordered_set<HBITMAP> progress;
+};
+
+StyleBitmaps FindStyleBitmaps(bool includeMenus, bool includeProgress);

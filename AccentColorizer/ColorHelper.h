@@ -15,3 +15,8 @@ struct hsv_t
 
 hsv_t rgb2hsv(rgb_t in);
 rgb_t hsv2rgb(hsv_t in);
+hsv_t ColorToHsv(COLORREF color);
+rgb_t ApplyAccent(hsv_t source, const hsv_t& accent);
+BYTE ToColorByte(double value);
+COLORREF TintSystemColor(COLORREF color, const hsv_t& accent);
+bool PreservesContrast(COLORREF candidate, COLORREF original, COLORREF pairedColor);

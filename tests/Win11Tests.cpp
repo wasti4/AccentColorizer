@@ -1,0 +1,154 @@
+#include "BitmapHelper.h"
+#include "ColorHelper.h"
+#include "CommandOptions.h"
+#include "SysColorsModifier.h"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <type_traits>
+
+namespace
+{
+    void Check(bool condition, const char* description)
+    {
+        if (!condition)
+        {
+            std::fprintf(stderr, "FAIL: %s\n", description);
+            std::exit(1);
+        }
+        std::printf("PASS: %s\n", description);
+    }
+
+    void TestTint()
+    {
+        const auto accent = ColorToHsv(RGB(230, 30, 30));
+        BitmapPixels pixels{212, 120, 0, 255, 20, 20, 200, 255, 125, 125, 125, 255, 212, 120, 0, 0};
+        TintBitmapPixels(pixels, accent, PixelTint::ThemeAccent);
+        Check(pixels == BitmapPixels{28, 28, 212, 255, 20, 20, 200, 255, 125, 125, 125, 255, 212, 120, 0, 0},
+            "classic tint changes blue pixels and preserves red, neutral, and transparent pixels");
+
+        BitmapPixels gray{212, 120, 0, 255};
+        TintBitmapPixels(gray, ColorToHsv(RGB(128, 128, 128)), PixelTint::ThemeAccent);
+        Check(gray == BitmapPixels{212, 212, 212, 255}, "a gray accent produces gray instead of red");
+
+        BitmapPixels progress{15, 123, 15, 255, 28, 43, 196, 255, 0, 93, 157, 255};
+        TintBitmapPixels(progress, ColorToHsv(RGB(10, 10, 200)), PixelTint::ProgressAccent);
+        Check(progress == BitmapPixels{123, 20, 20, 255, 28, 43, 196, 255, 0, 93, 157, 255},
+            "progress tint preserves error and paused colors");
+        const BitmapPixels normalFill{15, 123, 15, 255};
+        auto warningAccent = normalFill;
+        TintBitmapPixels(warningAccent, ColorToHsv(RGB(255, 0, 0)), PixelTint::ProgressAccent);
+        Check(warningAccent == normalFill, "normal progress keeps its original color when the accent resembles a warning");
+
+        Check(!PreservesContrast(RGB(255, 255, 0), RGB(0, 80, 180), RGB(255, 255, 255)),
+            "a bright selection tint cannot wash out white text");
+    }
+
+    void TestBitmapEdits()
+    {
+        const BitmapPixels original{212, 120, 0, 255, 20, 20, 200, 255};
+        const auto red = ColorToHsv(RGB(255, 0, 0));
+        const auto gray = ColorToHsv(RGB(150, 150, 150));
+        const std::unique_ptr<std::remove_pointer_t<HBITMAP>, decltype(&DeleteObject)> bitmap(
+            CreateBitmap(2, 1, 1, 32, original.data()), DeleteObject);
+        Check(static_cast<bool>(bitmap), "create a private test bitmap");
+
+        BitmapEdits edits;
+        BitmapPixels actual;
+        Check(edits.Apply(bitmap.get(), red, PixelTint::ThemeAccent) &&
+            ReadBitmapPixels(bitmap.get(), actual) &&
+            actual == BitmapPixels{0, 0, 212, 255, 20, 20, 200, 255},
+            "applying an accent writes the expected pixels to a private bitmap");
+        Check(edits.Apply(bitmap.get(), gray, PixelTint::ThemeAccent) &&
+            ReadBitmapPixels(bitmap.get(), actual) &&
+            actual == BitmapPixels{212, 212, 212, 255, 20, 20, 200, 255},
+            "reapplying uses the original blue pixels even after a red accent");
+        edits.DiscardExpired({});
+        Check(edits.RestoreAll() && ReadBitmapPixels(bitmap.get(), actual) && actual == original,
+            "restore-all does not depend on a new theme discovering the original bitmap");
+
+        Check(edits.Apply(bitmap.get(), red, PixelTint::ThemeAccent), "reapply after an earlier restore");
+        const BitmapPixels external{0, 100, 0, 255, 0, 100, 0, 255};
+        Check(SetBitmapBits(bitmap.get(), static_cast<DWORD>(external.size()), external.data()) == static_cast<LONG>(external.size()),
+            "simulate a bitmap changed by the theme after applying");
+        Check(edits.RestoreAll() && ReadBitmapPixels(bitmap.get(), actual) && actual == external,
+            "restore preserves a bitmap subsequently changed by something else");
+        const auto blue = ColorToHsv(RGB(0, 0, 255));
+        HBITMAP expired = CreateBitmap(2, 1, 1, 32, original.data());
+        Check(expired && edits.Apply(bitmap.get(), blue, PixelTint::ProgressAccent) &&
+            edits.Apply(expired, red, PixelTint::ThemeAccent) && DeleteObject(expired) &&
+            edits.RestoreAll() && ReadBitmapPixels(bitmap.get(), actual) && actual == external,
+            "restore-all tolerates a bitmap destroyed during a theme change and restores a live one");
+        Check(!ReadBitmapPixels(nullptr, actual), "a missing bitmap cannot expose uninitialized pixels");
+    }
+
+    void TestCommandOptions()
+    {
+        const auto watch = ParseCommandOptions({});
+        Check(watch && watch->mode == RunMode::Watch && !watch->progress, "default starts the listener with progress opt-in");
+        const auto once = ParseCommandOptions({L"--apply-once", L"--progress"});
+        Check(once && once->mode == RunMode::ApplyOnce && once->progress, "one shot optionally includes progress");
+        const auto diagnostics = ParseCommandOptions({L"--check"});
+        Check(diagnostics && diagnostics->mode == RunMode::Check, "diagnostics are a separate mode");
+        Check(!ParseCommandOptions({L"--restore", L"--progress"}), "restore rejects appearance changes");
+        Check(!ParseCommandOptions({L"--restore", L"--apply-once"}), "conflicting modes cannot apply changes");
+        Check(!ParseCommandOptions({L"--typo"}), "unknown arguments cannot start applying an accent");
+    }
+
+    std::array<COLORREF, COLOR_MENUBAR + 1> systemPalette{};
+    bool refuseSystemWrites = false;
+
+    COLORREF WINAPI ReadTestColor(int element)
+    {
+        return systemPalette[element];
+    }
+
+    BOOL WINAPI WriteTestColors(int count, const INT* elements, const COLORREF* colors)
+    {
+        if (refuseSystemWrites)
+            return FALSE;
+        for (int i = 0; i < count; ++i)
+            systemPalette[elements[i]] = colors[i];
+        return TRUE;
+    }
+
+    void TestSystemColors()
+    {
+        const auto original = RGB(0, 80, 180);
+        const auto red = ColorToHsv(RGB(255, 0, 0));
+        const auto blue = ColorToHsv(RGB(0, 0, 255));
+        const auto external = RGB(0, 0, 120);
+        systemPalette[COLOR_HIGHLIGHT] = original;
+        systemPalette[COLOR_HOTLIGHT] = original;
+        systemPalette[COLOR_HIGHLIGHTTEXT] = RGB(255, 255, 255);
+        systemPalette[COLOR_WINDOW] = RGB(255, 255, 255);
+
+        SystemColorEdits edits(ReadTestColor, WriteTestColors);
+        refuseSystemWrites = true;
+        Check(!edits.Apply(red) && ReadTestColor(COLOR_HIGHLIGHT) == original,
+            "a system palette write failure preserves the previous color");
+        refuseSystemWrites = false;
+        Check(edits.Apply(red) && ReadTestColor(COLOR_HIGHLIGHT) == RGB(180, 0, 0),
+            "a readable selection tint applies and keeps its original palette value");
+        Check(edits.Apply(blue) && ReadTestColor(COLOR_HIGHLIGHT) == RGB(0, 0, 180),
+            "a second accent keeps the same system palette baseline");
+
+        systemPalette[COLOR_HOTLIGHT] = external;
+        refuseSystemWrites = true;
+        Check(!edits.Restore() && ReadTestColor(COLOR_HIGHLIGHT) == RGB(0, 0, 180),
+            "a failed system palette restore remains retryable");
+        refuseSystemWrites = false;
+        Check(edits.Restore() && ReadTestColor(COLOR_HIGHLIGHT) == original &&
+            ReadTestColor(COLOR_HOTLIGHT) == external, "system palette restore preserves external changes");
+    }
+}
+
+int main()
+{
+    TestTint();
+    TestBitmapEdits();
+    TestCommandOptions();
+    TestSystemColors();
+}

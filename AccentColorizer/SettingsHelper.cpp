@@ -1,46 +1,23 @@
 #include "SettingsHelper.h"
-#include "SystemHelper.h"
 
-#include <VersionHelpers.h>
-
-bool IsRegistryValueEnabled(LPCWSTR key, LPCWSTR value)
-{
-    HKEY hKey;
-    RegOpenKeyEx(
-        HKEY_CURRENT_USER,
-        key, 0, KEY_READ, &hKey
-    );
-
-    if (!hKey)
-    {
-        return false;
-    }
-
-    DWORD dwBufferSize(sizeof(DWORD));
-    DWORD nResult(0);
-    LONG nError = RegQueryValueEx(
-        hKey, value, 0, NULL,
-        reinterpret_cast<LPBYTE>(&nResult),
-        &dwBufferSize
-    );
-
-    RegCloseKey(hKey);
-
-    return ERROR_SUCCESS == nError ? nResult : false;
-}
+#include <string>
 
 bool IsMenuColorizationEnabled()
 {
-    if (g_winver < WIN_10)
-    {
-        return true;
-    }
+    wchar_t windowsDirectory[MAX_PATH]{};
+    const auto length = GetWindowsDirectoryW(windowsDirectory, MAX_PATH);
+    if (!length || length >= MAX_PATH)
+        return false;
 
-    return INVALID_FILE_ATTRIBUTES == GetFileAttributes(L"C:\\Windows\\ContextMenuNormalizer.exe")
-        && GetLastError() == ERROR_FILE_NOT_FOUND;
+    const auto normalizerPath = std::wstring(windowsDirectory) + L"\\ContextMenuNormalizer.exe";
+    return GetFileAttributesW(normalizerPath.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetLastError() == ERROR_FILE_NOT_FOUND;
 }
 
 bool IsProgressBarColorizationEnabled()
 {
-    return IsRegistryValueEnabled(L"SOFTWARE\\AccentColorizer", L"ColorizeProgressBar");
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\AccentColorizer", L"ColorizeProgressBar",
+        RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value != 0;
 }

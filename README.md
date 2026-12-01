@@ -1,33 +1,37 @@
-# AccentColorizer
+# AccentColorizer for Windows 11
 
-Colorize Windows with accent color of your choice - without modifying system files
+This fork applies the system accent to classic Win32 controls in the current session. It keeps the original native C++ approach and adds Windows 11 dark-theme resources. The portable x64 build uses the static C++ runtime and runs as the current user.
 
-AccentColorizer patches Windows theme data in-memory and recolorizes everything as soon as you change the accent color.
+## Usage
 
-Supported Windows Vista and higher.
+- Open `AccentColorizer-Win11-x64.exe` to follow the Windows accent. Find its icon in the notification area, including the overflow menu.
+- Right-click the icon and choose **Restore colors and exit** to undo the running instance's changes.
+- `--apply-once` applies the current accent once. The process waits in the tray so the original colors can still be restored.
+- `--restore` sends the same restore-and-exit command to a running instance.
+- `--check` lists available and tintable theme resources without applying color.
+- `--progress` enables tinting for classic Win32 normal and partial progress fills. The existing per-user `ColorizeProgressBar` setting also enables it. Error and pause resources keep their warning colors. Progress keeps its original color when the selected accent resembles a warning.
 
-Additional functionality:
-* [AccentColorizer-E11](https://github.com/krlvm/AccentColorizer-E11) to colorize Windows 11 File Explorer icon glyphs
-* [ContextMenuNormalizer](https://github.com/krlvm/ContextMenuNormalizer) to make context menus look more consistent on Windows 10
-* [DragDropNormalizer](https://github.com/krlvm/DragDropNormalizer) to fix drag&drop overlay look on Windows 11 22H2
+The target is Windows 11 x64. Theme resource discovery was checked on Windows 11 25H2 (26200.9974). Coverage depends on which resources an application uses. This fork covers classic Win32 controls, including dark checkbox and radio button resources. Newer Explorer disk indicators and [E11 SVG glyphs](https://github.com/krlvm/AccentColorizer-E11) are outside that coverage.
 
-### Progress Bar colorization
+The app pauses under a Windows contrast theme. Restore uses the colors captured in the running process and preserves resources subsequently changed by Windows or another app. Sign out to reset session colors if the process is killed or Windows makes a modified resource unavailable for restoration. Run a single copy of AccentColorizer at a time. The upstream executable and this fork share the same instance lock.
 
-AccentColorizer supports colorization of Progress Bars, but it is not recommended to enable, because it will make it difficult to distinguish between their states (progress bars may turn red to indicate an error, the disk full indicator turns red to indicate that space is running out). However, this is rarely used, and if you want to enable this feature, create the `HKEY_CURRENT_USER\Software\AccentColorizer` key in the registry and the DWORD value `ColorizeProgressBar`, set it to `1` and restart AccentColorizer.
+## Building and testing
 
-This can be done from command line:
+Use an x64 Developer Command Prompt for Visual Studio 2022 or later with the C++ workload and a Windows SDK installed.
+
+```bat
+msbuild AccentColorizer.sln /p:Configuration="Release Static" /p:Platform=x64
 ```
-reg add "HKEY_CURRENT_USER\SOFTWARE\AccentColorizer" /v ColorizeProgressBar /t REG_DWORD /d 1 /f
+
+The executable is at `x64\Release\AccentColorizer-Win11-x64.exe`. Use `--check` from a terminal to inspect supported resources on the current build. Run the regression tests from the same prompt.
+
+```bat
+cl /nologo /EHsc /std:c++17 /W4 /MT /DUNICODE /D_UNICODE /IAccentColorizer tests\Win11Tests.cpp AccentColorizer\BitmapHelper.cpp AccentColorizer\ColorHelper.cpp AccentColorizer\SysColorsModifier.cpp /Fe:Win11Tests.exe /link gdi32.lib
+Win11Tests.exe
 ```
 
-## Gallery
+These tests use process-owned GDI bitmaps and a test palette.
 
-![Windows 11](https://github.com/krlvm/AccentColorizer/blob/master/.screenshots/win11.png?raw=true)\
-![Windows 10](https://github.com/krlvm/AccentColorizer/blob/master/.screenshots/win10.png?raw=true)\
-![Windows 8](https://github.com/krlvm/AccentColorizer/blob/master/.screenshots/win8.png?raw=true)\
-![Windows 7](https://github.com/krlvm/AccentColorizer/blob/master/.screenshots/win7.png?raw=true)
+## Credits
 
-## Special thanks
-
-Thanks to *@mcdenis* for his idea and work on original [AccentApplicator](https://github.com/mcdenis/AccentApplicator)\
-Thanks to *@rounk-ctrl* and his work on [AccentApplicator](https://github.com/rounk-ctrl/AccentApplicator) for bringing this project back to live
+Based on [AccentColorizer by krlvm](https://github.com/krlvm/AccentColorizer). Thanks to [mcdenis](https://github.com/mcdenis/AccentApplicator) for AccentApplicator and [rounk-ctrl](https://github.com/rounk-ctrl/AccentApplicator) for reviving it. See [LICENSE](LICENSE).

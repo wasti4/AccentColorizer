@@ -1,99 +1,422 @@
 #include "AccentColorHelper.h"
-#include "SysColorsModifier.h"
-#include "StyleModifier.h"
+#include "BitmapHelper.h"
+#include "CommandOptions.h"
 #include "SettingsHelper.h"
+#include "StyleModifier.h"
+#include "SysColorsModifier.h"
 #include "SystemHelper.h"
 
-constexpr LPCWSTR szWindowClass = L"ACCENTCOLORIZER";
-HANDLE hMutex;
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <utility>
 
-void ApplyAccentColorization()
+namespace
 {
-	if (!UpdateAccentColor())
-	{
-		// Accent Colors have not been changed.
-		// There's a bug in Windows 10 1809+ because of which
-		// WM_DWMCOLORIZATIONCOLORCHANGED message is sent multiple times,
-		// it also affects accent color changing performance in general.
-		// Apparently it is fixed in Windows 11 version 22H2
-		return;
-	}
+    constexpr wchar_t title[] = L"AccentColorizer for Windows 11";
+    constexpr wchar_t windowClass[] = L"AccentColorizerWin11";
+    constexpr wchar_t instanceMutex[] = L"ACCENTCOLORIZER";
+    constexpr UINT trayMessage = WM_APP + 1;
+    constexpr UINT restoreMessage = WM_APP + 2;
+    constexpr UINT_PTR updateTimer = 1;
 
-	ModifySysColors();
-	ModifyStyles();
+    constexpr char usage[] =
+        "AccentColorizer for Windows 11\n"
+        "  (no arguments)  Follow the system accent and keep restore available in the tray.\n"
+        "  --apply-once    Apply once and keep restore available in the tray.\n"
+        "  --progress      Also tint normal and partial classic Win32 progress fills.\n"
+        "  --restore       Restore the running instance's colors and close it.\n"
+        "  --check         Report available theme resources without applying color.\n"
+        "  --help          Show these options.\n";
+
+    void WriteText(const char* text, DWORD stream = STD_OUTPUT_HANDLE)
+    {
+        HANDLE output = GetStdHandle(stream);
+        if ((!output || output == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS))
+            output = GetStdHandle(stream);
+
+        if (output && output != INVALID_HANDLE_VALUE)
+        {
+            DWORD written = 0;
+            WriteFile(output, text, static_cast<DWORD>(std::strlen(text)), &written, nullptr);
+        }
+    }
+
+    struct SessionColors
+    {
+        BitmapEdits bitmaps;
+        SystemColorEdits system;
+        bool menus;
+        bool progress;
+
+        SessionColors(bool useMenus, bool useProgress) : menus(useMenus), progress(useProgress) {}
+
+        bool Apply()
+        {
+            if (IsHighContrastActive() || !IsThemeActive())
+                return Restore();
+
+            COLORREF accent = 0;
+            if (!ReadAccentColor(accent))
+                return false;
+            const auto palette = ColorToHsv(accent);
+            const auto targets = FindStyleBitmaps(menus, progress);
+
+            std::unordered_set<HBITMAP> available;
+            available.reserve(targets.classic.size() + targets.dark.size() + targets.progress.size());
+            const auto before = bitmaps.WriteCount();
+            bool success = true;
+            const auto apply = [&](const auto& group, PixelTint tint)
+            {
+                for (const auto bitmap : group)
+                {
+                    if (available.insert(bitmap).second && !bitmaps.Apply(bitmap, palette, tint))
+                        success = false;
+                }
+            };
+            apply(targets.progress, PixelTint::ProgressAccent);
+            apply(targets.classic, PixelTint::ThemeAccent);
+            apply(targets.dark, PixelTint::ThemeAccent);
+            bitmaps.DiscardExpired(available);
+
+            bool notified = false;
+            const bool systemApplied = system.Apply(palette, &notified);
+            if (!notified && bitmaps.WriteCount() != before)
+                SendNotifyMessageW(HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0);
+            return systemApplied && success;
+        }
+
+        bool Restore()
+        {
+            const auto before = bitmaps.WriteCount();
+            const bool bitmapsRestored = bitmaps.RestoreAll();
+            bool notified = false;
+            const bool systemRestored = system.Restore(&notified);
+            if (!notified && bitmaps.WriteCount() != before)
+                SendNotifyMessageW(HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0);
+            return systemRestored && bitmapsRestored;
+        }
+    };
+
+    struct AppState
+    {
+        SessionColors colors;
+        bool follow;
+        bool sessionNotifications = false;
+        bool updating = false;
+        bool closing = false;
+        UINT taskbarCreated = 0;
+
+        AppState(bool progress, bool followAccent)
+            : colors(IsMenuColorizationEnabled(), progress), follow(followAccent) {}
+    };
+
+    bool SetTrayIcon(HWND window, DWORD action)
+    {
+        NOTIFYICONDATAW icon{};
+        icon.cbSize = sizeof(icon);
+        icon.hWnd = window;
+        icon.uID = 1;
+        if (action == NIM_ADD)
+        {
+            icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            icon.uCallbackMessage = trayMessage;
+            icon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+            lstrcpynW(icon.szTip, title, ARRAYSIZE(icon.szTip));
+        }
+        return Shell_NotifyIconW(action, &icon) != FALSE;
+    }
+
+    bool TryUpdate(AppState& app, bool restore) noexcept
+    {
+        if (std::exchange(app.updating, true))
+            return false;
+        bool success = false;
+        try
+        {
+            success = restore ? app.colors.Restore() : app.colors.Apply();
+        }
+        catch (...)
+        {
+        }
+        app.updating = false;
+        return success;
+    }
+
+    bool RestoreAndClose(HWND window, AppState& app)
+    {
+        if (app.closing)
+            return false;
+        app.closing = true;
+        app.follow = false;
+        KillTimer(window, updateTimer);
+        if (!TryUpdate(app, true))
+        {
+            app.closing = false;
+            return false;
+        }
+        DestroyWindow(window);
+        return true;
+    }
+
+    void ShowRestoreMenu(HWND window)
+    {
+        const HMENU menu = CreatePopupMenu();
+        if (!menu)
+            return;
+        constexpr UINT restoreItem = 1;
+        AppendMenuW(menu, MF_STRING, restoreItem, L"Restore colors and exit");
+        POINT position{};
+        UINT command = 0;
+        if (GetCursorPos(&position))
+        {
+            SetForegroundWindow(window);
+            command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                position.x, position.y, 0, window, nullptr);
+            PostMessageW(window, WM_NULL, 0, 0);
+        }
+        DestroyMenu(menu);
+        if (command == restoreItem)
+            SendMessageW(window, WM_CLOSE, 0, 0);
+    }
+
+    LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (message == WM_NCCREATE)
+        {
+            const auto creation = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(creation->lpCreateParams));
+        }
+        const auto app = reinterpret_cast<AppState*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (!app)
+            return DefWindowProcW(window, message, wParam, lParam);
+
+        switch (message)
+        {
+        case WM_DESTROY:
+            if (app->sessionNotifications)
+                WTSUnRegisterSessionNotification(window);
+            SetTrayIcon(window, NIM_DELETE);
+            PostQuitMessage(0);
+            return 0;
+        case WM_CLOSE:
+            if (app->updating)
+            {
+                PostMessageW(window, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            if (!RestoreAndClose(window, *app))
+                MessageBoxW(nullptr, L"Some colors could not be restored. Try again, or sign out to reset the session.",
+                    title, MB_OK | MB_ICONWARNING);
+            return 0;
+        case restoreMessage:
+            if (app->updating)
+                return 2;
+            return RestoreAndClose(window, *app) ? 1 : 0;
+        case trayMessage:
+            if (!app->closing && (lParam == WM_RBUTTONUP || lParam == WM_LBUTTONDBLCLK))
+                ShowRestoreMenu(window);
+            return 0;
+        case WM_TIMER:
+            if (wParam == updateTimer)
+            {
+                KillTimer(window, updateTimer);
+                if (!app->closing && !TryUpdate(*app, !app->follow))
+                    WriteText("Could not update session colors.\n", STD_ERROR_HANDLE);
+                return 0;
+            }
+            break;
+        default:
+            break;
+        }
+
+        if (app->taskbarCreated && message == app->taskbarCreated && !app->closing)
+            SetTrayIcon(window, NIM_ADD);
+        const bool appearanceChanged = message == WM_DWMCOLORIZATIONCOLORCHANGED || message == WM_THEMECHANGED ||
+            message == WM_DPICHANGED || message == WM_SETTINGCHANGE ||
+            (message == WM_WTSSESSION_CHANGE && wParam == WTS_SESSION_UNLOCK);
+        if (appearanceChanged && !app->closing && (app->follow || IsHighContrastActive()))
+        {
+            if (!SetTimer(window, updateTimer, 150, nullptr))
+                TryUpdate(*app, !app->follow);
+        }
+
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
+    size_t ReportBitmaps(const char* name, const std::unordered_set<HBITMAP>& group,
+        const hsv_t& accent, PixelTint tint)
+    {
+        size_t readable = 0;
+        size_t changeable = 0;
+        for (const auto bitmap : group)
+        {
+            BitmapPixels pixels;
+            if (ReadBitmapPixels(bitmap, pixels))
+            {
+                ++readable;
+                auto preview = pixels;
+                TintBitmapPixels(preview, accent, tint);
+                if (preview != pixels)
+                    ++changeable;
+            }
+        }
+        char line[192]{};
+        std::snprintf(line, sizeof(line), "%s: %zu resources, %zu readable, %zu tintable\n",
+            name, group.size(), readable, changeable);
+        WriteText(line);
+        return readable;
+    }
+
+    int CheckTheme()
+    {
+        WriteText("Windows 11 detected.\n");
+        if (IsHighContrastActive() || !IsThemeActive())
+        {
+            WriteText("Colorization is paused because a contrast theme is active or themed controls are unavailable.\n");
+            return 2;
+        }
+
+        COLORREF accent = 0;
+        if (!ReadAccentColor(accent))
+        {
+            WriteText("The system accent could not be read.\n", STD_ERROR_HANDLE);
+            return 1;
+        }
+        const auto palette = ColorToHsv(accent);
+        const auto targets = FindStyleBitmaps(IsMenuColorizationEnabled(), true);
+        const auto classic = ReportBitmaps("Classic Win32", targets.classic, palette, PixelTint::ThemeAccent);
+        const auto dark = ReportBitmaps("Dark Win32", targets.dark, palette, PixelTint::ThemeAccent);
+        ReportBitmaps("Classic progress (opt-in)", targets.progress, palette, PixelTint::ProgressAccent);
+        return classic || dark ? 0 : 1;
+    }
+
+    int RestoreInstance()
+    {
+        const HWND window = FindWindowW(windowClass, title);
+        if (!window)
+        {
+            WriteText("No running AccentColorizer for Windows 11 instance was found.\n", STD_ERROR_HANDLE);
+            return 1;
+        }
+
+        DWORD_PTR restored = 0;
+        if (SendMessageTimeoutW(window, restoreMessage, 0, 0, SMTO_ABORTIFHUNG, 5000, &restored))
+        {
+            if (restored == 1)
+            {
+                WriteText("Session colors restored.\n");
+                return 0;
+            }
+            if (restored == 2)
+            {
+                WriteText("AccentColorizer is updating. Retry the restore command in a moment.\n", STD_ERROR_HANDLE);
+                return 1;
+            }
+        }
+        WriteText("Some colors could not be restored. Try again, or sign out to reset the session.\n", STD_ERROR_HANDLE);
+        return 1;
+    }
+
+    int RunColorizer(HINSTANCE instance, const CommandOptions& options)
+    {
+        HANDLE mutex = CreateMutexW(nullptr, FALSE, instanceMutex);
+        const DWORD mutexStatus = GetLastError();
+        const std::unique_ptr<void, decltype(&CloseHandle)> instanceLock(mutex, CloseHandle);
+        if (!mutex || mutexStatus == ERROR_ALREADY_EXISTS)
+        {
+            WriteText("AccentColorizer is already running or could not take the instance lock.\n", STD_ERROR_HANDLE);
+            return 1;
+        }
+
+        AppState app(options.progress || IsProgressBarColorizationEnabled(), options.mode == RunMode::Watch);
+        app.taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+        WNDCLASSW registration{};
+        registration.lpfnWndProc = WindowProc;
+        registration.hInstance = instance;
+        registration.lpszClassName = windowClass;
+        if (!RegisterClassW(&registration))
+            return 1;
+        const HWND window = CreateWindowExW(0, windowClass, title, WS_OVERLAPPED, 0, 0, 0, 0,
+            nullptr, nullptr, instance, &app);
+        if (!window)
+            return 1;
+
+        app.sessionNotifications = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) != FALSE;
+        if (!SetTrayIcon(window, NIM_ADD))
+        {
+            DestroyWindow(window);
+            MessageBoxW(nullptr, L"The tray icon could not be added.", title, MB_OK | MB_ICONWARNING);
+            return 1;
+        }
+        if (!TryUpdate(app, false))
+        {
+            const bool restored = RestoreAndClose(window, app);
+            const auto error = restored ? L"AccentColorizer could not apply the requested colors."
+                : L"Some colors could not be restored. Try again from the tray, or sign out to reset the session.";
+            MessageBoxW(nullptr, error, title, MB_OK | MB_ICONWARNING);
+            if (restored)
+                return 1;
+        }
+
+        MSG message{};
+        BOOL received;
+        while ((received = GetMessageW(&message, nullptr, 0, 0)) > 0)
+        {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        const bool restored = app.closing || RestoreAndClose(window, app);
+        if (received == -1 || !restored)
+            return 1;
+        return static_cast<int>(message.wParam);
+    }
+
+    std::optional<CommandOptions> ReadCommandOptions()
+    {
+        int argc = 0;
+        const auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (!argv)
+            return std::nullopt;
+        const std::unique_ptr<void, decltype(&LocalFree)> args(argv, LocalFree);
+        std::vector<std::wstring_view> options;
+        for (int i = 1; i < argc; ++i)
+            options.emplace_back(argv[i]);
+        return ParseCommandOptions(options);
+    }
 }
 
-LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
+int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
 {
-	if (message == WM_DWMCOLORIZATIONCOLORCHANGED ||
-		message == WM_DPICHANGED ||
-		message == WM_THEMECHANGED ||
-		(message == WM_WTSSESSION_CHANGE && wParam == WTS_SESSION_UNLOCK)
-	)
-	{
-		if (message != WM_DWMCOLORIZATIONCOLORCHANGED)
-		{
-			// We need to re-apply colorization completely because:
-			//  a) DPI changed
-			//  b) Visual Theme has been changed, and bitmaps were reset
-			//  c) Another user was probably logged in, and we need to override the colors and bitmaps
-			//  d) Device was turned on after sleep, and colors and bitmaps probably were reset
-			g_dwAccent = NULL;
-		}
-		ApplyAccentColorization();
-	}
-	return DefWindowProc(hWnd, message, wParam, lParam);
-}
-
-int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
-    _In_opt_ HINSTANCE hPrevInstance,
-    _In_ LPWSTR    lpCmdLine,
-    _In_ int       nCmdShow)
-{
-	hMutex = CreateMutex(NULL, TRUE, szWindowClass);
-	if (!hMutex || ERROR_ALREADY_EXISTS == GetLastError())
-	{
-		return 1;
-	}
-
-	DetectWindowsVersion();
-
-	g_bColorizeMenus = IsMenuColorizationEnabled();
-	g_bColorizeProgressBar = IsProgressBarColorizationEnabled();
-
-	ApplyAccentColorization();
-	if (g_winver < WIN_8)
-	{
-		g_dwAccent = NULL;
-	}
-
-	WNDCLASSEX wcex = {};
-	wcex.cbSize = sizeof(WNDCLASSEX);
-	wcex.lpfnWndProc = WndProc;
-	wcex.hInstance = hInstance;
-	wcex.lpszClassName = szWindowClass;
-	if (!RegisterClassEx(&wcex))
-	{
-		return 2;
-	}
-
-	HWND hWnd = CreateWindowEx(0, szWindowClass, nullptr, 0, 0, 0, 0, 0, nullptr, NULL, NULL, NULL);
-	WTSRegisterSessionNotification(hWnd, NOTIFY_FOR_THIS_SESSION);
-
-	if (g_winver < WIN_8)
-	{
-		SendMessageTimeout(hWnd, WM_DWMCOLORIZATIONCOLORCHANGED, g_dwAccent, g_dwAccent, SMTO_NORMAL, 2000, nullptr);
-	}
-
-	MSG msg;
-	while (GetMessage(&msg, NULL, 0, 0))
-	{
-		TranslateMessage(&msg);
-		DispatchMessage(&msg);
-	}
-
-	ReleaseMutex(hMutex);
-	CloseHandle(hMutex);
-
-	return (int)msg.wParam;
+    try
+    {
+        const auto options = ReadCommandOptions();
+        if (!options)
+        {
+            WriteText(usage, STD_ERROR_HANDLE);
+            return 2;
+        }
+        if (options->mode == RunMode::Help)
+        {
+            WriteText(usage);
+            return 0;
+        }
+        if (!IsWindows11())
+        {
+            WriteText("This build requires Windows 11.\n", STD_ERROR_HANDLE);
+            if (options->mode == RunMode::Watch || options->mode == RunMode::ApplyOnce)
+                MessageBoxW(nullptr, L"This build requires Windows 11.", title, MB_OK | MB_ICONINFORMATION);
+            return 2;
+        }
+        if (options->mode == RunMode::Check)
+            return CheckTheme();
+        if (options->mode == RunMode::Restore)
+            return RestoreInstance();
+        return RunColorizer(instance, *options);
+    }
+    catch (...)
+    {
+        WriteText("AccentColorizer could not start.\n", STD_ERROR_HANDLE);
+        return 1;
+    }
 }
