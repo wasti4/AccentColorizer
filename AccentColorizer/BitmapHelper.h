@@ -15,7 +15,7 @@ class BitmapEdits
 {
 public:
     bool Apply(HBITMAP bitmap, const hsv_t& accent, PixelTint tint);
-    bool RestoreAll();
+    bool RestoreAll(const std::unordered_set<HBITMAP>& verified);
     void DiscardExpired(const std::unordered_set<HBITMAP>& available);
     size_t WriteCount() const { return writeCount_; }
 

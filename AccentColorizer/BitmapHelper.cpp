@@ -94,7 +94,7 @@ bool BitmapEdits::Apply(HBITMAP bitmap, const hsv_t& accent, PixelTint tint)
     return Replace(edit, current, std::move(replacement));
 }
 
-bool BitmapEdits::RestoreAll()
+bool BitmapEdits::RestoreAll(const std::unordered_set<HBITMAP>& verified)
 {
     bool success = true;
     for (auto pending = edits_.begin(); pending != edits_.end();)
@@ -107,7 +107,8 @@ bool BitmapEdits::RestoreAll()
         {
             edits_.erase(edit);
         }
-        else if (read == BitmapRead::Unreadable || !Replace(edit, current, edit->second.original))
+        else if (read == BitmapRead::Unreadable || verified.count(bitmap) == 0 ||
+            !Replace(edit, current, edit->second.original))
         {
             success = false;
         }

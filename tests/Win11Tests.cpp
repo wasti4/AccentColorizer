@@ -66,20 +66,23 @@ namespace
             actual == BitmapPixels{212, 212, 212, 255, 20, 20, 200, 255},
             "reapplying uses the original blue pixels even after a red accent");
         edits.DiscardExpired({});
-        Check(edits.RestoreAll() && ReadBitmapPixels(bitmap.get(), actual) && actual == original,
-            "restore-all does not depend on a new theme discovering the original bitmap");
+        Check(!edits.RestoreAll({}) && ReadBitmapPixels(bitmap.get(), actual) &&
+            actual == BitmapPixels{212, 212, 212, 255, 20, 20, 200, 255},
+            "restore leaves a tracked bitmap alone while the current theme cannot verify it");
+        Check(edits.RestoreAll({bitmap.get()}) && ReadBitmapPixels(bitmap.get(), actual) && actual == original,
+            "restore retries successfully once a tracked bitmap is verified");
 
         Check(edits.Apply(bitmap.get(), red, PixelTint::ThemeAccent), "reapply after an earlier restore");
         const BitmapPixels external{0, 100, 0, 255, 0, 100, 0, 255};
         Check(SetBitmapBits(bitmap.get(), static_cast<DWORD>(external.size()), external.data()) == static_cast<LONG>(external.size()),
             "simulate a bitmap changed by the theme after applying");
-        Check(edits.RestoreAll() && ReadBitmapPixels(bitmap.get(), actual) && actual == external,
+        Check(edits.RestoreAll({}) && ReadBitmapPixels(bitmap.get(), actual) && actual == external,
             "restore preserves a bitmap subsequently changed by something else");
         const auto blue = ColorToHsv(RGB(0, 0, 255));
         HBITMAP expired = CreateBitmap(2, 1, 1, 32, original.data());
         Check(expired && edits.Apply(bitmap.get(), blue, PixelTint::ProgressAccent) &&
             edits.Apply(expired, red, PixelTint::ThemeAccent) && DeleteObject(expired) &&
-            edits.RestoreAll() && ReadBitmapPixels(bitmap.get(), actual) && actual == external,
+            edits.RestoreAll({bitmap.get()}) && ReadBitmapPixels(bitmap.get(), actual) && actual == external,
             "restore-all tolerates a bitmap destroyed during a theme change and restores a live one");
         Check(!ReadBitmapPixels(nullptr, actual), "a missing bitmap cannot expose uninitialized pixels");
     }

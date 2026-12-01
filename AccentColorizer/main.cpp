@@ -89,7 +89,8 @@ namespace
         bool Restore()
         {
             const auto before = bitmaps.WriteCount();
-            const bool bitmapsRestored = bitmaps.RestoreAll();
+            const auto targets = FindStyleBitmaps(menus, true);
+            const bool bitmapsRestored = bitmaps.RestoreAll(targets.All());
             bool notified = false;
             const bool systemRestored = system.Restore(&notified);
             if (!notified && bitmaps.WriteCount() != before)

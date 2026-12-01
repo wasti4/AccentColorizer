@@ -1,11 +1,17 @@
 #include "StyleModifier.h"
 
 #include <array>
-#include <memory>
 
 namespace
 {
-    using ThemeHandle = std::unique_ptr<void, decltype(&CloseThemeData)>;
+    HTHEME OpenStyleTheme(StyleBitmaps& bitmaps, LPCWSTR name)
+    {
+        std::unique_ptr<void, CloseTheme> theme(OpenThemeData(nullptr, name));
+        const auto handle = theme.get();
+        if (handle)
+            bitmaps.themes.push_back(std::move(theme));
+        return handle;
+    }
 
     HBITMAP FindBitmap(HTHEME theme, int part, int state, int property)
     {
@@ -15,7 +21,7 @@ namespace
         return bitmap;
     }
 
-    void FindDarkBitmaps(std::unordered_set<HBITMAP>& bitmaps)
+    void FindDarkBitmaps(StyleBitmaps& bitmaps)
     {
         struct Rule
         {
@@ -36,7 +42,7 @@ namespace
 
         for (const auto& rule : rules)
         {
-            const ThemeHandle theme(OpenThemeData(nullptr, rule.name), CloseThemeData);
+            const auto theme = OpenStyleTheme(bitmaps, rule.name);
             if (!theme)
                 continue;
             for (int part = rule.firstPart; part <= rule.lastPart; ++part)
@@ -45,24 +51,24 @@ namespace
                 {
                     for (int property : { 0, TMT_DIBDATA, TMT_GLYPHDIBDATA })
                     {
-                        if (const auto bitmap = FindBitmap(theme.get(), part, state, property))
-                            bitmaps.insert(bitmap);
+                        if (const auto bitmap = FindBitmap(theme, part, state, property))
+                            bitmaps.dark.insert(bitmap);
                     }
                 }
             }
         }
     }
 
-    void FindProgressBitmaps(std::unordered_set<HBITMAP>& bitmaps)
+    void FindProgressBitmaps(StyleBitmaps& bitmaps)
     {
-        const ThemeHandle theme(OpenThemeData(nullptr, VSCLASS_PROGRESS), CloseThemeData);
+        const auto theme = OpenStyleTheme(bitmaps, VSCLASS_PROGRESS);
         std::unordered_set<HBITMAP> warnings;
         constexpr std::array parts{PP_FILL, PP_FILLVERT};
         for (int part : parts)
         {
             for (int state : { PBFS_ERROR, PBFS_PAUSED })
             {
-                const auto bitmap = FindBitmap(theme.get(), part, state, 0);
+                const auto bitmap = FindBitmap(theme, part, state, 0);
                 if (!bitmap)
                     return;
                 warnings.insert(bitmap);
@@ -73,26 +79,34 @@ namespace
         {
             for (int state : { PBFS_NORMAL, PBFS_PARTIAL })
             {
-                const auto bitmap = FindBitmap(theme.get(), part, state, 0);
+                const auto bitmap = FindBitmap(theme, part, state, 0);
                 if (bitmap && warnings.count(bitmap) == 0)
-                    bitmaps.insert(bitmap);
+                    bitmaps.progress.insert(bitmap);
             }
         }
     }
 }
 
+std::unordered_set<HBITMAP> StyleBitmaps::All() const
+{
+    std::unordered_set<HBITMAP> result;
+    result.reserve(classic.size() + dark.size() + progress.size());
+    for (const auto* group : { &classic, &dark, &progress })
+        result.insert(group->begin(), group->end());
+    return result;
+}
+
 StyleBitmaps FindStyleBitmaps(bool includeMenus, bool includeProgress)
 {
 	StyleBitmaps result;
-	ThemeHandle theme(nullptr, CloseThemeData);
+	HTHEME theme = nullptr;
 	const auto SetCurrentTheme = [&](LPCWSTR name)
 	{
-		theme.reset();
-		theme.reset(OpenThemeData(nullptr, name));
+		theme = OpenStyleTheme(result, name);
 	};
 	const auto ModifyStyle = [&](int part, int state, int property)
 	{
-		if (const auto bitmap = FindBitmap(theme.get(), part, state, property))
+		if (const auto bitmap = FindBitmap(theme, part, state, property))
 			result.classic.insert(bitmap);
 	};
 
@@ -614,9 +628,8 @@ StyleBitmaps FindStyleBitmaps(bool includeMenus, bool includeProgress)
 		ModifyStyle(i, 0, TMT_DIBDATA);
 	}
 	/////////////////////////////////////////////////////
-	theme.reset();
-	FindDarkBitmaps(result.dark);
+	FindDarkBitmaps(result);
 	if (includeProgress)
-		FindProgressBitmaps(result.progress);
+		FindProgressBitmaps(result);
 	return result;
 }
