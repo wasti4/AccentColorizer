@@ -8,6 +8,7 @@ This fork applies the system accent to classic Win32 controls in the current ses
 - Right-click the icon and choose **Restore colors and exit** to undo the running instance's changes.
 - The tray menu shows the last result. **Pause and restore colors** keeps the app open with its changes restored. Use **Resume colorization** to apply the current accent again.
 - Toggle **Color progress and drive bars** in the tray to change progress coloring for this run.
+- Toggle **Start with Windows** in the tray to start watching the accent at sign-in for your account. The check mark follows the registered executable path. If you move the portable executable, enable startup again from the new location. Windows also offers its own control under **Settings → Apps → Startup**.
 - `--apply-once` applies the current accent once. The process waits in the tray so the original colors can still be restored.
 - `--restore` sends the same restore-and-exit command to a running instance.
 - `--check` shows the Windows build, primary display DPI, available and tintable resources, and why resources were skipped. It runs without applying color.
@@ -25,6 +26,8 @@ The app pauses under a Windows contrast theme. Restore uses the colors captured 
 
 The light and dark Win32 resources use separate accent palettes. Light controls can use a darker accent at its intended brightness. Dark controls lift accents that would be difficult to see. The system selection and hot-tracking colors use the current accent when it meets the contrast requirement and adjust its brightness when needed. Disabled neutral controls remain neutral.
 
+The executable and tray use the [Selection Frame](AccentColorizer/icons/selection-frame.ico) icon. [Accent Drop](AccentColorizer/icons/accent-drop.ico) and [Color Prism](AccentColorizer/icons/color-prism.ico) are available as alternative Windows icons.
+
 ## Building and testing
 
 Use an x64 Developer Command Prompt for Visual Studio 2022 or later with the C++ workload and a Windows SDK installed.
@@ -36,11 +39,11 @@ msbuild AccentColorizer.sln /p:Configuration="Release Static" /p:Platform=x64
 The executable is at `x64\Release\AccentColorizer-Win11-x64.exe`. Use `--check` from a terminal to inspect supported resources on the current build. Run the regression tests from the same prompt.
 
 ```bat
-cl /nologo /EHsc /std:c++17 /W4 /MT /DUNICODE /D_UNICODE /IAccentColorizer tests\Win11Tests.cpp AccentColorizer\BitmapHelper.cpp AccentColorizer\ColorHelper.cpp AccentColorizer\SysColorsModifier.cpp /Fe:Win11Tests.exe /link gdi32.lib
+cl /nologo /EHsc /std:c++17 /W4 /MT /DUNICODE /D_UNICODE /IAccentColorizer tests\Win11Tests.cpp AccentColorizer\BitmapHelper.cpp AccentColorizer\ColorHelper.cpp AccentColorizer\SysColorsModifier.cpp AccentColorizer\SettingsHelper.cpp /Fe:Win11Tests.exe /link gdi32.lib advapi32.lib
 Win11Tests.exe
 ```
 
-These tests use process-owned GDI bitmaps and a test palette.
+These tests use process-owned GDI bitmaps, a test palette, and a volatile registry fixture outside the current user's startup key.
 
 ## Credits
 

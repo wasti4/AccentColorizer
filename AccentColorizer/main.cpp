@@ -5,6 +5,7 @@
 #include "StyleModifier.h"
 #include "SysColorsModifier.h"
 #include "SystemHelper.h"
+#include "resource.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -27,6 +28,7 @@ namespace
     constexpr UINT pauseItem = 100;
     constexpr UINT progressItem = 101;
     constexpr UINT restoreItem = 102;
+    constexpr UINT startupItem = 103;
 
     constexpr char usage[] =
         "AccentColorizer for Windows 11\n"
@@ -129,6 +131,8 @@ namespace
         bool sessionNotifications = false;
         bool updating = false;
         bool closing = false;
+        bool waitingForTray = true;
+        int exitCode = 0;
         UINT taskbarCreated = 0;
         unsigned trayRetries = 0;
         LPCWSTR status = L"Ready";
@@ -169,7 +173,11 @@ namespace
         {
             icon.uFlags = NIF_ICON | NIF_MESSAGE;
             icon.uCallbackMessage = trayMessage;
-            icon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+            icon.hIcon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),
+                MAKEINTRESOURCEW(IDI_ACCENTCOLORIZER), IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+            if (!icon.hIcon)
+                icon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
         }
         if (status)
         {
@@ -177,19 +185,6 @@ namespace
             swprintf_s(icon.szTip, ARRAYSIZE(icon.szTip), L"AccentColorizer\n%ls", status);
         }
         return Shell_NotifyIconW(action, &icon) != FALSE;
-    }
-
-    void RecoverTrayIcon(HWND window, AppState& app)
-    {
-        if (!app.trayRetries)
-            return;
-        --app.trayRetries;
-        if (app.closing || SetTrayIcon(window, NIM_ADD, app.status) || !app.trayRetries ||
-            !SetTimer(window, trayRetryTimer, 300, nullptr))
-        {
-            app.trayRetries = 0;
-            KillTimer(window, trayRetryTimer);
-        }
     }
 
     bool TryUpdate(HWND window, AppState& app, bool restore) noexcept
@@ -225,7 +220,7 @@ namespace
 
     void ScheduleRefresh(HWND window, AppState& app)
     {
-        if (!app.closing && !app.paused && (app.follow || IsHighContrastActive()))
+        if (!app.closing && !app.waitingForTray && !app.paused && (app.follow || IsHighContrastActive()))
         {
             if (!SetTimer(window, updateTimer, 150, nullptr))
                 TryUpdate(window, app, !app.follow);
@@ -239,13 +234,47 @@ namespace
         app.closing = true;
         app.paused = true;
         KillTimer(window, updateTimer);
-        if (!TryUpdate(window, app, true))
+        if (!app.waitingForTray && !TryUpdate(window, app, true))
         {
             app.closing = false;
             return false;
         }
         DestroyWindow(window);
         return true;
+    }
+
+    void RecoverTrayIcon(HWND window, AppState& app)
+    {
+        if (!app.trayRetries || app.closing)
+            return;
+        --app.trayRetries;
+        const bool added = SetTrayIcon(window, NIM_ADD, app.status);
+        if (!added && app.trayRetries && SetTimer(window, trayRetryTimer, 300, nullptr))
+            return;
+        app.trayRetries = 0;
+        KillTimer(window, trayRetryTimer);
+
+        if (!app.waitingForTray)
+            return;
+        if (!added)
+        {
+            app.exitCode = 1;
+            RestoreAndClose(window, app);
+            MessageBoxW(nullptr, L"The tray icon could not be added.", title, MB_OK | MB_ICONWARNING);
+            return;
+        }
+
+        app.waitingForTray = false;
+        if (TryUpdate(window, app, false))
+            return;
+
+        app.exitCode = 1;
+        const bool restored = RestoreAndClose(window, app);
+        if (!restored)
+            app.exitCode = 0;
+        MessageBoxW(nullptr, restored ? L"AccentColorizer could not apply the requested colors."
+            : L"Some colors could not be restored. Try again from the tray, or sign out to reset the session.",
+            title, MB_OK | MB_ICONWARNING);
     }
 
     void ShowTrayMenu(HWND window, const AppState& app)
@@ -258,6 +287,9 @@ namespace
         AppendMenuW(menu, MF_STRING, pauseItem, app.paused ? L"Resume colorization" : L"Pause and restore colors");
         AppendMenuW(menu, MF_STRING | (app.colors.progress ? MF_CHECKED : MF_UNCHECKED), progressItem,
             L"Color progress and drive bars");
+        const auto startup = IsStartWithWindowsEnabled();
+        const UINT startupFlags = !startup ? MF_GRAYED : (*startup ? MF_CHECKED : MF_UNCHECKED);
+        AppendMenuW(menu, MF_STRING | startupFlags, startupItem, L"Start with Windows");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, restoreItem, L"Restore colors and exit");
         POINT position{};
@@ -270,7 +302,13 @@ namespace
             PostMessageW(window, WM_NULL, 0, 0);
         }
         DestroyMenu(menu);
-        if (command)
+        if (command == startupItem)
+        {
+            const auto enabled = IsStartWithWindowsEnabled();
+            if (!enabled || !SetStartWithWindows(!*enabled))
+                MessageBoxW(window, L"Windows startup could not be updated for this copy.", title, MB_OK | MB_ICONWARNING);
+        }
+        else if (command)
             SendMessageW(window, WM_COMMAND, command, 0);
     }
 
@@ -291,7 +329,7 @@ namespace
             if (app->sessionNotifications)
                 WTSUnRegisterSessionNotification(window);
             SetTrayIcon(window, NIM_DELETE);
-            PostQuitMessage(0);
+            PostQuitMessage(app->exitCode);
             return 0;
         case WM_CLOSE:
             if (app->updating)
@@ -308,11 +346,11 @@ namespace
                 return 2;
             return RestoreAndClose(window, *app) ? 1 : 0;
         case trayMessage:
-            if (!app->closing && (lParam == WM_RBUTTONUP || lParam == WM_LBUTTONDBLCLK))
+            if (!app->closing && !app->waitingForTray && (lParam == WM_RBUTTONUP || lParam == WM_LBUTTONDBLCLK))
                 ShowTrayMenu(window, *app);
             return 0;
         case WM_COMMAND:
-            if (!lParam && !app->closing && !app->updating)
+            if (!lParam && !app->closing && !app->waitingForTray && !app->updating)
             {
                 switch (LOWORD(wParam))
                 {
@@ -357,13 +395,18 @@ namespace
         }
 
         const bool taskbarChanged = app->taskbarCreated && message == app->taskbarCreated;
-        if (taskbarChanged && !app->closing)
+        if (taskbarChanged)
         {
-            app->trayRetries = 1 + maxTrayRetries;
-            RecoverTrayIcon(window, *app);
+            if (!app->closing)
+            {
+                app->trayRetries = 1 + maxTrayRetries;
+                RecoverTrayIcon(window, *app);
+                ScheduleRefresh(window, *app);
+            }
+            return 0;
         }
         const bool appearanceChanged = message == WM_DWMCOLORIZATIONCOLORCHANGED || message == WM_THEMECHANGED ||
-            message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE || taskbarChanged ||
+            message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE ||
             (message == WM_WTSSESSION_CHANGE && wParam == WTS_SESSION_UNLOCK);
         if (appearanceChanged)
             ScheduleRefresh(window, *app);
@@ -499,6 +542,7 @@ namespace
         registration.lpfnWndProc = WindowProc;
         registration.hInstance = instance;
         registration.lpszClassName = windowClass;
+        registration.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_ACCENTCOLORIZER));
         if (!RegisterClassW(&registration))
             return 1;
         const HWND window = CreateWindowExW(0, windowClass, title, WS_OVERLAPPED, 0, 0, 0, 0,
@@ -507,25 +551,12 @@ namespace
             return 1;
 
         app.sessionNotifications = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) != FALSE;
-        if (!SetTrayIcon(window, NIM_ADD, app.status))
-        {
-            DestroyWindow(window);
-            MessageBoxW(nullptr, L"The tray icon could not be added.", title, MB_OK | MB_ICONWARNING);
-            return 1;
-        }
         const DisplayScaleEvent scaleEvent;
         const HANDLE scaleChanged = scaleEvent.Get();
         const DWORD eventCount = scaleChanged ? 1 : 0;
         UINT observedDpi = GetPrimaryDisplayDpi();
-        if (!TryUpdate(window, app, false))
-        {
-            const bool restored = RestoreAndClose(window, app);
-            const auto error = restored ? L"AccentColorizer could not apply the requested colors."
-                : L"Some colors could not be restored. Try again from the tray, or sign out to reset the session.";
-            MessageBoxW(nullptr, error, title, MB_OK | MB_ICONWARNING);
-            if (restored)
-                return 1;
-        }
+        app.trayRetries = 1 + maxTrayRetries;
+        RecoverTrayIcon(window, app);
 
         int exitCode = 1;
         for (;;)

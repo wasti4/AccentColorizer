@@ -1,12 +1,14 @@
 #include "BitmapHelper.h"
 #include "ColorHelper.h"
 #include "CommandOptions.h"
+#include "SettingsHelper.h"
 #include "SysColorsModifier.h"
 
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <string>
 #include <type_traits>
 
 namespace
@@ -208,6 +210,59 @@ namespace
         Check(edits.Apply(black) && ReadTestColor(COLOR_HIGHLIGHT) == readableGray &&
             ReadTestColor(COLOR_HOTLIGHT) == readableGray, "a black accent is lightened to the closest readable shade against black");
     }
+
+    void TestStartupRegistration()
+    {
+        const auto fixturePath = L"Software\\AccentColorizerStartupTest-" + std::to_wstring(GetCurrentProcessId())
+            + L"-" + std::to_wstring(GetTickCount64());
+        HKEY profile = nullptr;
+        DWORD disposition = 0;
+        const auto created = RegCreateKeyExW(HKEY_CURRENT_USER, fixturePath.c_str(), 0, nullptr, REG_OPTION_VOLATILE,
+            KEY_ALL_ACCESS, nullptr, &profile, &disposition);
+        if (created != ERROR_SUCCESS || disposition != REG_CREATED_NEW_KEY)
+        {
+            if (profile)
+                RegCloseKey(profile);
+            Check(false, "create an isolated volatile registry fixture");
+            return;
+        }
+
+        constexpr auto runKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        HKEY run = nullptr;
+        const bool unset = IsStartWithWindowsEnabled(profile) == false && SetStartWithWindows(false, profile);
+        const bool treeReady = RegCreateKeyExW(profile, runKey, 0, nullptr, REG_OPTION_VOLATILE,
+            KEY_ALL_ACCESS, nullptr, &run, nullptr) == ERROR_SUCCESS;
+        const wchar_t oldCopy[] = L"\"C:\\Previous Copy\\AccentColorizer.exe\"";
+        const bool seedsReady = treeReady &&
+            RegSetValueExW(run, L"AccentColorizerWin11", 0, REG_SZ, reinterpret_cast<const BYTE*>(oldCopy),
+                sizeof(oldCopy)) == ERROR_SUCCESS &&
+            RegSetValueExW(run, L"AccentColorizer", 0, REG_SZ, reinterpret_cast<const BYTE*>(oldCopy),
+                sizeof(oldCopy)) == ERROR_SUCCESS;
+        const bool stale = seedsReady && IsStartWithWindowsEnabled(profile) == false;
+        const bool enabled = stale && SetStartWithWindows(true, profile) && IsStartWithWindowsEnabled(profile) == true;
+        wchar_t path[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, path, MAX_PATH);
+        wchar_t value[MAX_PATH + 1]{};
+        DWORD size = sizeof(value);
+        const bool quoted = enabled && RegGetValueW(run, nullptr, L"AccentColorizerWin11", RRF_RT_REG_SZ, nullptr,
+            value, &size) == ERROR_SUCCESS && value == (std::wstring(L"\"") + path + L"\"");
+        const bool removed = quoted && SetStartWithWindows(false, profile) &&
+            IsStartWithWindowsEnabled(profile) == false && SetStartWithWindows(false, profile);
+        size = sizeof(value);
+        const bool keptOtherEntry = removed && RegGetValueW(run, nullptr, L"AccentColorizer", RRF_RT_REG_SZ, nullptr,
+            value, &size) == ERROR_SUCCESS && std::wstring_view(value) == oldCopy;
+
+        if (run)
+            RegCloseKey(run);
+        RegCloseKey(profile);
+        const bool cleaned = RegDeleteTreeW(HKEY_CURRENT_USER, fixturePath.c_str()) == ERROR_SUCCESS;
+        Check(cleaned, "remove the isolated volatile registry fixture");
+        Check(unset, "startup is off by default and turning it off again succeeds");
+        Check(stale, "a registration for a previous portable copy is not marked as current");
+        Check(quoted, "enable startup with the current executable path in quotes");
+        Check(removed, "remove the startup registration and tolerate a repeat removal");
+        Check(keptOtherEntry, "preserve the upstream AccentColorizer startup entry");
+    }
 }
 
 int main()
@@ -217,4 +272,5 @@ int main()
     TestCommandOptions();
     TestSystemColors();
     TestSelectionAccent();
+    TestStartupRegistration();
 }
