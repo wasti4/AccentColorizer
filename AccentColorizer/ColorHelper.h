@@ -26,4 +26,5 @@ rgb_t ApplyAccent(hsv_t source, const hsv_t& accent);
 BYTE ToColorByte(double value);
 COLORREF TintSystemColor(COLORREF color, const hsv_t& accent);
 bool PreservesContrast(COLORREF candidate, COLORREF original, COLORREF pairedColor);
+COLORREF FitSelectionAccent(COLORREF accent, COLORREF original, COLORREF pairedColor);
 AccentPalettes BuildAccentPalettes(COLORREF accent);

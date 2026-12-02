@@ -151,8 +151,8 @@ namespace
     void TestSystemColors()
     {
         const auto original = RGB(0, 80, 180);
-        const auto red = ColorToHsv(RGB(255, 0, 0));
-        const auto blue = ColorToHsv(RGB(0, 0, 255));
+        const auto red = RGB(180, 0, 0);
+        const auto blue = RGB(0, 0, 255);
         const auto external = RGB(0, 0, 120);
         systemPalette[COLOR_HIGHLIGHT] = original;
         systemPalette[COLOR_HOTLIGHT] = original;
@@ -164,18 +164,49 @@ namespace
         Check(!edits.Apply(red) && ReadTestColor(COLOR_HIGHLIGHT) == original,
             "a system palette write failure preserves the previous color");
         refuseSystemWrites = false;
-        Check(edits.Apply(red) && ReadTestColor(COLOR_HIGHLIGHT) == RGB(180, 0, 0),
+        Check(edits.Apply(red) && ReadTestColor(COLOR_HIGHLIGHT) == red,
             "a readable selection tint applies and keeps its original palette value");
-        Check(edits.Apply(blue) && ReadTestColor(COLOR_HIGHLIGHT) == RGB(0, 0, 180),
+        Check(edits.Apply(blue) && ReadTestColor(COLOR_HIGHLIGHT) == blue,
             "a second accent keeps the same system palette baseline");
 
         systemPalette[COLOR_HOTLIGHT] = external;
         refuseSystemWrites = true;
-        Check(!edits.Restore() && ReadTestColor(COLOR_HIGHLIGHT) == RGB(0, 0, 180),
+        Check(!edits.Restore() && ReadTestColor(COLOR_HIGHLIGHT) == blue,
             "a failed system palette restore remains retryable");
         refuseSystemWrites = false;
         Check(edits.Restore() && ReadTestColor(COLOR_HIGHLIGHT) == original &&
             ReadTestColor(COLOR_HOTLIGHT) == external, "system palette restore preserves external changes");
+    }
+
+    void TestSelectionAccent()
+    {
+        const auto highlight = RGB(0, 120, 215);
+        const auto hotlight = RGB(0, 102, 204);
+        const auto brown = RGB(45, 28, 16);
+        const auto white = RGB(255, 255, 255);
+        systemPalette[COLOR_HIGHLIGHT] = highlight;
+        systemPalette[COLOR_HOTLIGHT] = hotlight;
+        systemPalette[COLOR_HIGHLIGHTTEXT] = white;
+        systemPalette[COLOR_WINDOW] = white;
+
+        SystemColorEdits edits(ReadTestColor, WriteTestColors);
+        Check(edits.Apply(brown) && ReadTestColor(COLOR_HIGHLIGHT) == brown &&
+            ReadTestColor(COLOR_HOTLIGHT) == brown, "a readable wallpaper accent replaces both blue selection colors exactly");
+        const auto yellow = RGB(255, 255, 0);
+        const auto readableYellow = RGB(122, 122, 0);
+        Check(edits.Apply(yellow) && ReadTestColor(COLOR_HIGHLIGHT) == readableYellow &&
+            ReadTestColor(COLOR_HOTLIGHT) == readableYellow, "bright yellow is darkened to the closest readable shade against white");
+        Check(edits.Restore() && ReadTestColor(COLOR_HIGHLIGHT) == highlight &&
+            ReadTestColor(COLOR_HOTLIGHT) == hotlight, "restoring the selection colors after two accents recovers the original pair");
+
+        const auto black = RGB(0, 0, 0);
+        systemPalette[COLOR_HIGHLIGHT] = white;
+        systemPalette[COLOR_HOTLIGHT] = white;
+        systemPalette[COLOR_HIGHLIGHTTEXT] = black;
+        systemPalette[COLOR_WINDOW] = black;
+        const auto readableGray = RGB(117, 117, 117);
+        Check(edits.Apply(black) && ReadTestColor(COLOR_HIGHLIGHT) == readableGray &&
+            ReadTestColor(COLOR_HOTLIGHT) == readableGray, "a black accent is lightened to the closest readable shade against black");
     }
 }
 
@@ -185,4 +216,5 @@ int main()
     TestBitmapEdits();
     TestCommandOptions();
     TestSystemColors();
+    TestSelectionAccent();
 }

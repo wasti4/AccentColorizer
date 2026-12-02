@@ -112,39 +112,54 @@ namespace
         return RGB(blend(GetRValue(accent)), blend(GetGValue(accent)), blend(GetBValue(accent)));
     }
 
-    hsv_t FitAccentToSurface(COLORREF accent, COLORREF surface, BYTE endpoint)
+    double MinimumSystemContrast(double original, double paired)
     {
-        const double background = Luminance(surface);
-        if (Contrast(Luminance(accent), background) >= 3.0)
-            return ColorToHsv(accent);
+        return (std::min)(4.5, Contrast(original, paired));
+    }
+
+    COLORREF FitAccentToContrast(COLORREF accent, double paired, double minimum, BYTE endpoint)
+    {
+        if (Contrast(Luminance(accent), paired) >= minimum)
+            return accent;
 
         int low = 1;
         int high = 255;
         while (low < high)
         {
             const int middle = (low + high) / 2;
-            if (Contrast(Luminance(BlendAccent(accent, endpoint, middle)), background) >= 3.0)
+            if (Contrast(Luminance(BlendAccent(accent, endpoint, middle)), paired) >= minimum)
                 high = middle;
             else
                 low = middle + 1;
         }
-        return ColorToHsv(BlendAccent(accent, endpoint, low));
+        return BlendAccent(accent, endpoint, low);
     }
 }
 
 AccentPalettes BuildAccentPalettes(COLORREF accent)
 {
-    auto light = FitAccentToSurface(accent, RGB(255, 255, 255), 0);
+    auto light = ColorToHsv(FitAccentToContrast(accent, Luminance(RGB(255, 255, 255)), 3.0, 0));
     // Keep some tonal range in the light atlas even for a black accent.
     light.v = (std::max)(light.v, 32.0);
-    return {light, FitAccentToSurface(accent, RGB(32, 32, 32), 255)};
+    const auto dark = FitAccentToContrast(accent, Luminance(RGB(32, 32, 32)), 3.0, 255);
+    return {light, ColorToHsv(dark)};
 }
 
 bool PreservesContrast(COLORREF candidate, COLORREF original, COLORREF pairedColor)
 {
     const double pairedLuminance = Luminance(pairedColor);
-    const double minimum = (std::min)(4.5, Contrast(Luminance(original), pairedLuminance));
+    const double minimum = MinimumSystemContrast(Luminance(original), pairedLuminance);
     return Contrast(Luminance(candidate), pairedLuminance) >= minimum;
+}
+
+COLORREF FitSelectionAccent(COLORREF accent, COLORREF original, COLORREF pairedColor)
+{
+    const double originalLuminance = Luminance(original);
+    const double pairedLuminance = Luminance(pairedColor);
+    // Use the side of the contrast range that already works with the paired color.
+    const BYTE endpoint = originalLuminance <= pairedLuminance ? 0 : 255;
+    return FitAccentToContrast(accent, pairedLuminance, MinimumSystemContrast(originalLuminance, pairedLuminance),
+        endpoint);
 }
 
 rgb_t hsv2rgb(hsv_t in)

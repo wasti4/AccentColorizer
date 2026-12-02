@@ -10,13 +10,14 @@ namespace
     };
 }
 
-bool SystemColorEdits::Apply(const hsv_t& accent, bool* notified)
+bool SystemColorEdits::Apply(COLORREF accent, bool* notified)
 {
     if (notified)
         *notified = false;
     auto next = edits_;
     std::array<INT, elements.size()> changedElements{};
     std::array<COLORREF, elements.size()> changedColors{};
+    const auto tint = ColorToHsv(accent);
     int count = 0;
 
     for (size_t i = 0; i < elements.size(); ++i)
@@ -24,9 +25,16 @@ bool SystemColorEdits::Apply(const hsv_t& accent, bool* notified)
         const COLORREF current = read_(elements[i]);
         const auto& edit = edits_[i];
         const COLORREF original = edit && current == edit->applied ? edit->original : current;
-        const COLORREF candidate = TintSystemColor(original, accent);
-        const COLORREF replacement = PreservesContrast(candidate, original, read_(pairedElements[i]))
-            ? candidate : original;
+        const COLORREF paired = read_(pairedElements[i]);
+        COLORREF replacement = original;
+        if (elements[i] == COLOR_HIGHLIGHT || elements[i] == COLOR_HOTLIGHT)
+            replacement = FitSelectionAccent(accent, original, paired);
+        else
+        {
+            const COLORREF candidate = TintSystemColor(original, tint);
+            if (PreservesContrast(candidate, original, paired))
+                replacement = candidate;
+        }
 
         if (replacement != current)
         {

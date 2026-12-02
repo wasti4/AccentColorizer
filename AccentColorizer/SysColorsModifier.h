@@ -12,7 +12,7 @@ public:
 
     explicit SystemColorEdits(ReadColor read = GetSysColor, WriteColors write = SetSysColors)
         : read_(read), write_(write) {}
-    bool Apply(const hsv_t& accent, bool* notified = nullptr);
+    bool Apply(COLORREF accent, bool* notified = nullptr);
     bool Restore(bool* notified = nullptr);
 
 private:

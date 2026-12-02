@@ -89,7 +89,7 @@ namespace
             bitmaps.DiscardExpired(available);
 
             bool notified = false;
-            const bool systemApplied = system.Apply(palette, &notified);
+            const bool systemApplied = system.Apply(accent, &notified);
             if (!notified && bitmaps.WriteCount() != before)
                 SendNotifyMessageW(HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0);
             return systemApplied && success;

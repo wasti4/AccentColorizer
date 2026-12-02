@@ -23,7 +23,7 @@ The expanded Explorer copy throughput graph uses scalar `ChartView` theme colors
 
 The app pauses under a Windows contrast theme. Restore uses the colors captured in the running process and preserves resources subsequently changed by Windows or another app. Sign out to reset session colors if the process is killed or Windows makes a modified resource unavailable for restoration. Run a single copy of AccentColorizer at a time. The upstream executable and this fork share the same instance lock.
 
-The light and dark Win32 resources use separate accent palettes. Light controls can use a darker accent at its intended brightness. Dark controls lift accents that would be difficult to see. System selection colors retain their text contrast and disabled neutral controls remain neutral.
+The light and dark Win32 resources use separate accent palettes. Light controls can use a darker accent at its intended brightness. Dark controls lift accents that would be difficult to see. The system selection and hot-tracking colors use the current accent when it meets the contrast requirement and adjust its brightness when needed. Disabled neutral controls remain neutral.
 
 ## Building and testing
 
