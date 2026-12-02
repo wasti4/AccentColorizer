@@ -6,10 +6,12 @@
 #include "SysColorsModifier.h"
 #include "SystemHelper.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <memory>
+#include <shellscalingapi.h>
 #include <utility>
 
 namespace
@@ -20,6 +22,8 @@ namespace
     constexpr UINT trayMessage = WM_APP + 1;
     constexpr UINT restoreMessage = WM_APP + 2;
     constexpr UINT_PTR updateTimer = 1;
+    constexpr UINT_PTR trayRetryTimer = 2;
+    constexpr unsigned maxTrayRetries = 10;
     constexpr UINT pauseItem = 100;
     constexpr UINT progressItem = 101;
     constexpr UINT restoreItem = 102;
@@ -28,7 +32,7 @@ namespace
         "AccentColorizer for Windows 11\n"
         "  (no arguments)  Follow the system accent and keep restore available in the tray.\n"
         "  --apply-once    Apply once and keep restore available in the tray.\n"
-        "  --progress      Also tint normal and partial classic Win32 progress fills.\n"
+        "  --progress      Also tint supported progress fills and Explorer drive bars.\n"
         "  --restore       Restore the running instance's colors and close it.\n"
         "  --check         Report available theme resources without applying color.\n"
         "  --help          Show these options.\n";
@@ -52,17 +56,20 @@ namespace
         SystemColorEdits system;
         bool menus;
         bool progress;
+        std::vector<UINT> appliedScales;
 
         SessionColors(bool useMenus, bool useProgress) : menus(useMenus), progress(useProgress) {}
 
-        bool Apply()
+        bool Apply(UINT dpi)
         {
             COLORREF accent = 0;
             if (!ReadAccentColor(accent))
                 return false;
             const auto palette = ColorToHsv(accent);
             const auto styles = BuildAccentPalettes(accent);
-            const auto targets = FindStyleBitmaps(menus, progress);
+            const auto targets = FindStyleBitmaps(menus, progress, dpi);
+            if (std::find(appliedScales.begin(), appliedScales.end(), dpi) == appliedScales.end())
+                appliedScales.push_back(dpi);
 
             std::unordered_set<HBITMAP> available;
             available.reserve(targets.classic.size() + targets.dark.size() + targets.progress.size());
@@ -88,11 +95,24 @@ namespace
             return systemApplied && success;
         }
 
-        bool Restore()
+        bool Restore(UINT dpi)
         {
             const auto before = bitmaps.WriteCount();
-            const auto targets = FindStyleBitmaps(menus, true);
-            const bool bitmapsRestored = bitmaps.RestoreAll(targets.All());
+            const auto targets = FindStyleBitmaps(menus, true, dpi);
+            auto verified = targets.All();
+            std::vector<StyleBitmaps> previousTargets;
+            for (const UINT previousDpi : appliedScales)
+            {
+                if (previousDpi == dpi)
+                    continue;
+                // Keep the handles for earlier scales open until the rollback is complete.
+                const auto& earlier = previousTargets.emplace_back(FindStyleBitmaps(menus, true, previousDpi));
+                const auto previous = earlier.All();
+                verified.insert(previous.begin(), previous.end());
+            }
+            const bool bitmapsRestored = bitmaps.RestoreAll(verified);
+            if (bitmapsRestored)
+                appliedScales.clear();
             bool notified = false;
             const bool systemRestored = system.Restore(&notified);
             if (!notified && bitmaps.WriteCount() != before)
@@ -110,10 +130,33 @@ namespace
         bool updating = false;
         bool closing = false;
         UINT taskbarCreated = 0;
+        unsigned trayRetries = 0;
         LPCWSTR status = L"Ready";
 
         AppState(bool progress, bool followAccent)
             : colors(IsMenuColorizationEnabled(), progress), follow(followAccent) {}
+    };
+
+    class DisplayScaleEvent
+    {
+    public:
+        DisplayScaleEvent() : event_(CreateEventW(nullptr, FALSE, FALSE, nullptr), CloseHandle)
+        {
+            if (event_ && FAILED(RegisterScaleChangeEvent(event_.get(), &cookie_)))
+                event_.reset();
+        }
+
+        ~DisplayScaleEvent()
+        {
+            if (event_)
+                UnregisterScaleChangeEvent(cookie_);
+        }
+
+        HANDLE Get() const { return event_.get(); }
+
+    private:
+        std::unique_ptr<void, decltype(&CloseHandle)> event_;
+        DWORD_PTR cookie_ = 0;
     };
 
     bool SetTrayIcon(HWND window, DWORD action, LPCWSTR status = nullptr)
@@ -136,6 +179,19 @@ namespace
         return Shell_NotifyIconW(action, &icon) != FALSE;
     }
 
+    void RecoverTrayIcon(HWND window, AppState& app)
+    {
+        if (!app.trayRetries)
+            return;
+        --app.trayRetries;
+        if (app.closing || SetTrayIcon(window, NIM_ADD, app.status) || !app.trayRetries ||
+            !SetTimer(window, trayRetryTimer, 300, nullptr))
+        {
+            app.trayRetries = 0;
+            KillTimer(window, trayRetryTimer);
+        }
+    }
+
     bool TryUpdate(HWND window, AppState& app, bool restore) noexcept
     {
         if (std::exchange(app.updating, true))
@@ -146,7 +202,8 @@ namespace
         const bool shouldRestore = restore || contrast || !themed;
         try
         {
-            success = shouldRestore ? app.colors.Restore() : app.colors.Apply();
+            const UINT dpi = GetPrimaryDisplayDpi();
+            success = shouldRestore ? app.colors.Restore(dpi) : app.colors.Apply(dpi);
         }
         catch (...)
         {
@@ -164,6 +221,15 @@ namespace
         SetTrayIcon(window, NIM_MODIFY, app.status);
         app.updating = false;
         return success;
+    }
+
+    void ScheduleRefresh(HWND window, AppState& app)
+    {
+        if (!app.closing && !app.paused && (app.follow || IsHighContrastActive()))
+        {
+            if (!SetTimer(window, updateTimer, 150, nullptr))
+                TryUpdate(window, app, !app.follow);
+        }
     }
 
     bool RestoreAndClose(HWND window, AppState& app)
@@ -191,7 +257,7 @@ namespace
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, pauseItem, app.paused ? L"Resume colorization" : L"Pause and restore colors");
         AppendMenuW(menu, MF_STRING | (app.colors.progress ? MF_CHECKED : MF_UNCHECKED), progressItem,
-            L"Color classic progress bars");
+            L"Color progress and drive bars");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, restoreItem, L"Restore colors and exit");
         POINT position{};
@@ -273,6 +339,11 @@ namespace
             }
             break;
         case WM_TIMER:
+            if (wParam == trayRetryTimer)
+            {
+                RecoverTrayIcon(window, *app);
+                return 0;
+            }
             if (wParam == updateTimer)
             {
                 KillTimer(window, updateTimer);
@@ -285,17 +356,20 @@ namespace
             break;
         }
 
-        if (app->taskbarCreated && message == app->taskbarCreated && !app->closing)
-            SetTrayIcon(window, NIM_ADD, app->status);
-        const bool appearanceChanged = message == WM_DWMCOLORIZATIONCOLORCHANGED || message == WM_THEMECHANGED ||
-            message == WM_DPICHANGED || message == WM_SETTINGCHANGE ||
-            (message == WM_WTSSESSION_CHANGE && wParam == WTS_SESSION_UNLOCK);
-        if (appearanceChanged && !app->closing && !app->paused && (app->follow || IsHighContrastActive()))
+        const bool taskbarChanged = app->taskbarCreated && message == app->taskbarCreated;
+        if (taskbarChanged && !app->closing)
         {
-            if (!SetTimer(window, updateTimer, 150, nullptr))
-                TryUpdate(window, *app, !app->follow);
+            app->trayRetries = 1 + maxTrayRetries;
+            RecoverTrayIcon(window, *app);
         }
+        const bool appearanceChanged = message == WM_DWMCOLORIZATIONCOLORCHANGED || message == WM_THEMECHANGED ||
+            message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE || taskbarChanged ||
+            (message == WM_WTSSESSION_CHANGE && wParam == WTS_SESSION_UNLOCK);
+        if (appearanceChanged)
+            ScheduleRefresh(window, *app);
 
+        if (message == WM_DPICHANGED)
+            return 0;
         return DefWindowProcW(window, message, wParam, lParam);
     }
 
@@ -371,10 +445,13 @@ namespace
         }
         const auto palette = ColorToHsv(accent);
         const auto styles = BuildAccentPalettes(accent);
-        const auto targets = FindStyleBitmaps(IsMenuColorizationEnabled(), true);
+        const UINT dpi = GetPrimaryDisplayDpi();
+        std::snprintf(line, sizeof(line), "Primary display: %u DPI\n", dpi);
+        WriteText(line);
+        const auto targets = FindStyleBitmaps(IsMenuColorizationEnabled(), true, dpi);
         const auto classic = ReportBitmaps("Classic Win32", targets.classic, styles.light, PixelTint::ThemeAccent);
         const auto dark = ReportBitmaps("Dark Win32", targets.dark, styles.dark, PixelTint::DarkThemeAccent);
-        ReportBitmaps("Classic progress (opt-in)", targets.progress, palette, PixelTint::ProgressAccent);
+        ReportBitmaps("Progress and drive bars (opt-in)", targets.progress, palette, PixelTint::ProgressAccent);
         return classic || dark ? 0 : 1;
     }
 
@@ -436,6 +513,10 @@ namespace
             MessageBoxW(nullptr, L"The tray icon could not be added.", title, MB_OK | MB_ICONWARNING);
             return 1;
         }
+        const DisplayScaleEvent scaleEvent;
+        const HANDLE scaleChanged = scaleEvent.Get();
+        const DWORD eventCount = scaleChanged ? 1 : 0;
+        UINT observedDpi = GetPrimaryDisplayDpi();
         if (!TryUpdate(window, app, false))
         {
             const bool restored = RestoreAndClose(window, app);
@@ -446,17 +527,34 @@ namespace
                 return 1;
         }
 
-        MSG message{};
-        BOOL received;
-        while ((received = GetMessageW(&message, nullptr, 0, 0)) > 0)
+        int exitCode = 1;
+        for (;;)
         {
+            const DWORD signal = MsgWaitForMultipleObjectsEx(eventCount, &scaleChanged, INFINITE,
+                QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (eventCount && signal == WAIT_OBJECT_0)
+            {
+                const UINT dpi = GetPrimaryDisplayDpi();
+                if (std::exchange(observedDpi, dpi) != dpi)
+                    ScheduleRefresh(window, app);
+                continue;
+            }
+            if (signal != WAIT_OBJECT_0 + eventCount)
+                break;
+
+            MSG message{};
+            if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+                continue;
+            if (message.message == WM_QUIT)
+            {
+                exitCode = static_cast<int>(message.wParam);
+                break;
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
         const bool restored = app.closing || RestoreAndClose(window, app);
-        if (received == -1 || !restored)
-            return 1;
-        return static_cast<int>(message.wParam);
+        return restored ? exitCode : 1;
     }
 
     std::optional<CommandOptions> ReadCommandOptions()

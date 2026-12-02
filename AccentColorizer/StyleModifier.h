@@ -15,6 +15,12 @@ struct CloseTheme
 
 struct StyleBitmaps
 {
+    StyleBitmaps() = default;
+    StyleBitmaps(const StyleBitmaps&) = delete;
+    StyleBitmaps& operator=(const StyleBitmaps&) = delete;
+    StyleBitmaps(StyleBitmaps&&) = default;
+    StyleBitmaps& operator=(StyleBitmaps&&) = default;
+
     // Keep Windows-owned bitmaps valid through the current read or write pass.
     std::vector<std::unique_ptr<void, CloseTheme>> themes;
     std::unordered_set<HBITMAP> classic;
@@ -24,4 +30,4 @@ struct StyleBitmaps
     std::unordered_set<HBITMAP> All() const;
 };
 
-StyleBitmaps FindStyleBitmaps(bool includeMenus, bool includeProgress);
+StyleBitmaps FindStyleBitmaps(bool includeMenus, bool includeProgress, UINT dpi = 0);

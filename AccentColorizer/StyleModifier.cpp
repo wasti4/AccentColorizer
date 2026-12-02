@@ -4,9 +4,10 @@
 
 namespace
 {
-    HTHEME OpenStyleTheme(StyleBitmaps& bitmaps, LPCWSTR name)
+    HTHEME OpenStyleTheme(StyleBitmaps& bitmaps, LPCWSTR name, UINT dpi)
     {
-        std::unique_ptr<void, CloseTheme> theme(OpenThemeData(nullptr, name));
+        std::unique_ptr<void, CloseTheme> theme(dpi
+            ? OpenThemeDataForDpi(nullptr, name, dpi) : OpenThemeData(nullptr, name));
         const auto handle = theme.get();
         if (handle)
             bitmaps.themes.push_back(std::move(theme));
@@ -21,7 +22,7 @@ namespace
         return bitmap;
     }
 
-    void FindDarkBitmaps(StyleBitmaps& bitmaps)
+    void FindDarkBitmaps(StyleBitmaps& bitmaps, UINT dpi)
     {
         struct Rule
         {
@@ -42,7 +43,7 @@ namespace
 
         for (const auto& rule : rules)
         {
-            const auto theme = OpenStyleTheme(bitmaps, rule.name);
+            const auto theme = OpenStyleTheme(bitmaps, rule.name, dpi);
             if (!theme)
                 continue;
             for (int part = rule.firstPart; part <= rule.lastPart; ++part)
@@ -59,7 +60,7 @@ namespace
         }
     }
 
-    void FindProgressBitmaps(StyleBitmaps& bitmaps)
+    void FindProgressBitmaps(StyleBitmaps& bitmaps, UINT dpi)
     {
         constexpr std::array classes{
             VSCLASS_PROGRESS,
@@ -72,7 +73,7 @@ namespace
 
         for (LPCWSTR name : classes)
         {
-            const auto theme = OpenStyleTheme(bitmaps, name);
+            const auto theme = OpenStyleTheme(bitmaps, name, dpi);
             if (!theme)
                 continue;
 
@@ -118,13 +119,13 @@ std::unordered_set<HBITMAP> StyleBitmaps::All() const
     return result;
 }
 
-StyleBitmaps FindStyleBitmaps(bool includeMenus, bool includeProgress)
+StyleBitmaps FindStyleBitmaps(bool includeMenus, bool includeProgress, UINT dpi)
 {
 	StyleBitmaps result;
 	HTHEME theme = nullptr;
 	const auto SetCurrentTheme = [&](LPCWSTR name)
 	{
-		theme = OpenStyleTheme(result, name);
+		theme = OpenStyleTheme(result, name, dpi);
 	};
 	const auto ModifyStyle = [&](int part, int state, int property)
 	{
@@ -650,8 +651,8 @@ StyleBitmaps FindStyleBitmaps(bool includeMenus, bool includeProgress)
 		ModifyStyle(i, 0, TMT_DIBDATA);
 	}
 	/////////////////////////////////////////////////////
-	FindDarkBitmaps(result);
+	FindDarkBitmaps(result, dpi);
 	if (includeProgress)
-		FindProgressBitmaps(result);
+		FindProgressBitmaps(result, dpi);
 	return result;
 }

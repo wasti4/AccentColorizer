@@ -1,4 +1,7 @@
 #include "SystemHelper.h"
+#include <shellscalingapi.h>
+
+#pragma comment(lib, "shcore.lib")
 
 bool IsWindows11()
 {
@@ -17,6 +20,16 @@ bool IsHighContrastActive()
     contrast.cbSize = sizeof(contrast);
     return !SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) ||
         (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
+
+UINT GetPrimaryDisplayDpi()
+{
+    // A hidden window can retain its previous DPI when the display scale changes.
+    const HMONITOR monitor = MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    DEVICE_SCALE_FACTOR scale{};
+    if (SUCCEEDED(GetScaleFactorForMonitor(monitor, &scale)))
+        return static_cast<UINT>(MulDiv(USER_DEFAULT_SCREEN_DPI, scale, 100));
+    return GetDpiForSystem();
 }
 
 std::wstring ReadWindowsBuild()
